@@ -1,0 +1,39 @@
+name: Build IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore app icons
+        run: |
+          base64 -D -i icons/icon-1024.png.b64 -o SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          sips -z 180 180 SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out SouSearch/Assets.xcassets/AppIcon.appiconset/icon-180.png
+          sips -z 120 120 SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out SouSearch/Assets.xcassets/AppIcon.appiconset/icon-120.png
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project SouSearch.xcodeproj -scheme SouSearch -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SouSearch.app Payload/
+          zip -r SouSearch.ipa Payload
+          ls -lh SouSearch.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SouSearch-ipa
+          path: SouSearch.ipa
+      - name: Release IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: SouSearch build ${{ github.run_number }}
+          files: SouSearch.ipa

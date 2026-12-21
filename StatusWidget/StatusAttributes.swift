@@ -8,6 +8,8 @@ struct StatusAttributes: ActivityAttributes {
         var okCount: Int
         var totalSites: Int
         var totalGB: Double
+        var cpuPct: Double
+        var memPct: Double
     }
     var title: String
 }

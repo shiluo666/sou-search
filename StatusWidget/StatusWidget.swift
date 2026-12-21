@@ -121,50 +121,109 @@ func rateText(_ b: Double) -> String {
 
 struct StatusLiveActivity: Widget {
     let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+    let purple = Color(red: 0.65, green: 0.45, blue: 0.98)
     let pink = Color(red: 0.96, green: 0.45, blue: 0.71)
     let green = Color(red: 0.20, green: 0.90, blue: 0.55)
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: StatusAttributes.self) { context in
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("失落监控").font(.system(size: 14, weight: .bold)).foregroundColor(.white)
-                    Text("\(context.state.okCount)/\(context.state.totalSites) 站正常 · \(String(format: "%.2f GB", context.state.totalGB))")
-                        .font(.system(size: 12)).foregroundColor(.white.opacity(0.7))
+            // 锁屏：左右安全边距 18，右列 trailing 对齐成一条竖线
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("失落监控").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                    HStack(spacing: 6) {
+                        Circle().fill(context.state.okCount == context.state.totalSites ? green : Color.red)
+                            .frame(width: 8, height: 8)
+                        Text("\(context.state.okCount)/\(context.state.totalSites) 站正常 · \(String(format: "%.2f GB", context.state.totalGB))")
+                            .font(.system(size: 13)).foregroundColor(.white.opacity(0.75))
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 5) {
                     Text("↓ \(rateText(context.state.rxRate))").foregroundColor(cyan)
                     Text("↑ \(rateText(context.state.txRate))").foregroundColor(pink)
-                }.font(.system(size: 14, weight: .semibold))
+                }
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .frame(alignment: .trailing)
             }
-            .padding(16)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
             .activityBackgroundTint(Color(red: 0.05, green: 0.07, blue: 0.20))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
+                // v3：expanded 三区全部加水平 padding，文字收进岛内不贴边/不跑出
                 DynamicIslandExpandedRegion(.leading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("失落监控").font(.system(size: 14, weight: .bold))
-                        Text("\(context.state.okCount)/\(context.state.totalSites) 站正常")
-                            .font(.system(size: 12))
-                            .foregroundColor(context.state.okCount == context.state.totalSites ? green : .red)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("失落监控").font(.system(size: 15, weight: .bold))
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Circle().fill(context.state.okCount == context.state.totalSites ? green : Color.red)
+                                .frame(width: 8, height: 8)
+                            Text("\(context.state.okCount)/\(context.state.totalSites) 站正常")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(context.state.okCount == context.state.totalSites ? green : .red)
+                                .lineLimit(1)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                    .padding(.top, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    VStack(alignment: .trailing, spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 5) {
                         Text("↓ \(rateText(context.state.rxRate))").foregroundColor(cyan)
                         Text("↑ \(rateText(context.state.txRate))").foregroundColor(pink)
-                    }.font(.system(size: 14, weight: .semibold))
+                    }
+                    .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 10)
+                    .padding(.top, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text("本月流量 \(String(format: "%.2f GB", context.state.totalGB)) / 5TB")
-                        .font(.system(size: 12)).foregroundColor(.white.opacity(0.7))
+                    let pct = min(100, context.state.totalGB / 5000 * 100)
+                    VStack(alignment: .leading, spacing: 7) {
+                        Divider().background(Color.white.opacity(0.18))
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("本月流量").font(.system(size: 13))
+                                .foregroundColor(.white.opacity(0.75))
+                            Spacer(minLength: 12)
+                            Text("\(String(format: "%.2f GB", context.state.totalGB)) / 5 TB")
+                                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                                .monospacedDigit().lineLimit(1)
+                                .frame(alignment: .trailing)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.16))
+                                Capsule().fill(LinearGradient(colors: [cyan, purple],
+                                                              startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(4, geo.size.width * CGFloat(pct / 100)))
+                            }
+                        }.frame(height: 5)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("CPU \(Int(context.state.cpuPct.rounded()))% · 内存 \(Int(context.state.memPct.rounded()))%")
+                                .font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
+                                .monospacedDigit().lineLimit(1)
+                            Spacer(minLength: 12)
+                            Text(String(format: "已用 %.1f%%", pct))
+                                .font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
+                                .monospacedDigit().lineLimit(1)
+                                .frame(alignment: .trailing)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
                 }
             } compactLeading: {
                 Image(systemName: "waveform.path.ecg").foregroundColor(cyan)
             } compactTrailing: {
                 Text("↓\(rateText(context.state.rxRate))")
                     .font(.system(size: 12, weight: .semibold)).foregroundColor(cyan)
+                    .monospacedDigit().lineLimit(1)
             } minimal: {
                 Image(systemName: "waveform.path.ecg").foregroundColor(cyan)
             }

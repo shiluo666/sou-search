@@ -61,7 +61,9 @@ final class Store: ObservableObject {
         let total = (q?.tx ?? 0) + (q?.rx ?? 0) + (su?.tx ?? 0) + (su?.rx ?? 0)
         return .init(rxRate: sys?.net_rx_rate ?? 0, txRate: sys?.net_tx_rate ?? 0,
                      okCount: sites?.sites.filter(\.ok).count ?? 0,
-                     totalSites: sites?.sites.count ?? 0, totalGB: total / 1e9)
+                     totalSites: sites?.sites.count ?? 0, totalGB: total / 1e9,
+                     cpuPct: sys?.cpu_pct ?? 0,
+                     memPct: (sys?.mem_total ?? 0) > 0 ? (sys!.mem_used / sys!.mem_total * 100) : 0)
     }
 
     func start() {
@@ -128,10 +130,18 @@ let pink = Color(red: 0.96, green: 0.45, blue: 0.71)
 let green = Color(red: 0.20, green: 0.90, blue: 0.55)
 let muted = Color(red: 0.62, green: 0.68, blue: 0.82)
 
+// v3 统一排版：页边距 18 / 卡内边距 16 / 卡间距 14，全页共用
+enum Layout {
+    static let page: CGFloat = 18
+    static let card: CGFloat = 16
+    static let spacing: CGFloat = 14
+}
+
 struct GlassCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        content.padding(18)
+        content.padding(Layout.card)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.055))
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -235,8 +245,8 @@ struct OverviewView: View {
         ZStack {
             Background()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: Layout.spacing) {
+                    HStack(alignment: .top, spacing: Layout.spacing) {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 0) {
                                 Text("失落").foregroundColor(.white)
@@ -249,10 +259,13 @@ struct OverviewView: View {
                         Pill(text: store.sites == nil ? "连接中" : (allOK ? "全部正常" : "有异常"), ok: allOK)
                     }
                     trafficCard
-                    HStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: Layout.spacing) {
                         nodeCard(title: "二维码节点", node: store.traffic?.qr, sub: "Hysteria2 · " + ((store.sys?.services.hysteria ?? false) ? "运行中" : "—"), color: cyan)
+                            .frame(maxWidth: .infinity)
                         nodeCard(title: "订阅节点", node: store.traffic?.sub, sub: "Loon + Clash 合并", color: purple)
+                            .frame(maxWidth: .infinity)
                     }
+                    quotaCard
                     sysCard
                     sitesStrip
                     GlassCard {
@@ -268,7 +281,8 @@ struct OverviewView: View {
                     }
                     Text(store.lastOK.map { "实时更新 · 每1秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接 status.shiluo.net…")
                         .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
-                }.padding(18)
+                }.padding(.horizontal, Layout.page)
+                .padding(.vertical, Layout.page)
             }.refreshable { store.refresh() }
         }
     }
@@ -280,7 +294,7 @@ struct OverviewView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("节点总流量").foregroundColor(muted)
+                    Text("本月节点总流量").foregroundColor(muted)
                     Spacer()
                     Text("实时更新 · 1秒").font(.system(size: 14, weight: .semibold)).foregroundColor(cyan)
                 }.font(.system(size: 15))
@@ -288,11 +302,16 @@ struct OverviewView: View {
                 HStack(spacing: 18) {
                     Text("↓ 下载 \(fmt(store.sys?.net_rx_rate ?? 0))/s").foregroundColor(cyan)
                     Text("↑ 上传 \(fmt(store.sys?.net_tx_rate ?? 0))/s").foregroundColor(pink)
-                }.font(.system(size: 15, weight: .semibold))
+                }.font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 ZStack {
                     Sparkline(values: store.rxHistory, color: cyan, height: 64)
                     Sparkline(values: store.txHistory, color: pink, height: 64)
                 }
+            }
+        }
+    }
+    var quotaCard: some View {
+        GlassCard {
                 let quota: Double = 5e12
                 let pct = min(100, total / quota * 100)
                 VStack(alignment: .leading, spacing: 6) {
@@ -311,7 +330,6 @@ struct OverviewView: View {
                         }
                     }.frame(height: 8)
                 }
-            }
         }
     }
     func nodeCard(title: String, node: Traffic.Node?, sub: String, color: Color) -> some View {
@@ -395,8 +413,8 @@ struct SitesTasksView: View {
         ZStack {
             Background()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: Layout.spacing) {
+                    HStack(alignment: .top, spacing: Layout.spacing) {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 0) {
                                 Text("网站").foregroundColor(.white)
@@ -431,20 +449,21 @@ struct SitesTasksView: View {
                                 HStack(spacing: 12) {
                                     Dot(ok: site.ok)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(site.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                        Text(site.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                                         Text(site.url?.replacingOccurrences(of: "https://", with: "") ?? "")
-                                            .font(.system(size: 13)).foregroundColor(muted)
+                                            .font(.system(size: 13)).foregroundColor(muted).lineLimit(1).truncationMode(.middle)
                                     }
-                                    Spacer()
+                                    .layoutPriority(1)
+                                    Spacer(minLength: 8)
                                     Sparkline(values: store.msHistory[site.name] ?? [], color: green, height: 26)
                                         .frame(width: 64)
                                     Text(site.ok ? "\(site.ms)ms" : "异常")
                                         .font(.system(size: 16, weight: .bold))
                                         .foregroundColor(site.ok ? cyan : Color.red)
-                                        .frame(width: 64, alignment: .trailing)
+                                        .frame(width: 70, alignment: .trailing).monospacedDigit()
                                 }.padding(.vertical, 12)
                                 if i < (store.sites?.sites.count ?? 0) - 1 {
-                                    Divider().background(Color.white.opacity(0.1))
+                                    Divider().background(Color.white.opacity(0.1)).padding(.leading, 22)
                                 }
                             }
                             if store.sites == nil { Text("加载中…").foregroundColor(muted) }
@@ -457,7 +476,7 @@ struct SitesTasksView: View {
                                 HStack(spacing: 12) {
                                     Dot(ok: task.ok)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(task.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                        Text(task.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                                         Text("\(task.interval) · 上次 \(timeText(task.last)) · 下次约 \(timeText(task.next))")
                                             .font(.system(size: 13)).foregroundColor(muted)
                                         Text(task.result).font(.system(size: 13)).foregroundColor(muted)
@@ -466,13 +485,14 @@ struct SitesTasksView: View {
                                     Spacer()
                                 }.padding(.vertical, 12)
                                 if i < (store.tasks?.tasks.count ?? 0) - 1 {
-                                    Divider().background(Color.white.opacity(0.1))
+                                    Divider().background(Color.white.opacity(0.1)).padding(.leading, 22)
                                 }
                             }
                             if store.tasks == nil { Text("加载中…").foregroundColor(muted) }
                         }
                     }
-                }.padding(18)
+                }.padding(.horizontal, Layout.page)
+                .padding(.vertical, Layout.page)
             }.refreshable { store.refresh() }
         }
     }

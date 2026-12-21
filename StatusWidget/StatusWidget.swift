@@ -1,0 +1,113 @@
+import WidgetKit
+import SwiftUI
+
+struct Entry: TimelineEntry {
+    let date: Date
+    let okCount: Int
+    let totalSites: Int
+    let sites: [(String, Bool)]
+    let totalGB: Double
+}
+
+struct Provider: TimelineProvider {
+    func placeholder(in context: Context) -> Entry {
+        Entry(date: Date(), okCount: 6, totalSites: 6,
+              sites: [("纪念站",true),("工具箱",true),("接码",true),("API",true),("监控",true),("机器人",true)],
+              totalGB: 15.7)
+    }
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+        Task { completion(await fetch()) }
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        Task {
+            let e = await fetch()
+            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(900))))
+        }
+    }
+    func fetch() async -> Entry {
+        var ok = 0, total = 0, list: [(String, Bool)] = [], gb = 0.0
+        if let url = URL(string: "https://status.shiluo.net/api/sites"),
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let arr = obj["sites"] as? [[String: Any]] {
+            total = arr.count
+            for s in arr {
+                let name = (s["name"] as? String ?? "").components(separatedBy: " ").first ?? ""
+                let good = s["ok"] as? Bool ?? false
+                if good { ok += 1 }
+                list.append((name, good))
+            }
+        }
+        if let url = URL(string: "https://status.shiluo.net/api/traffic"),
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var bytes = 0.0
+            for k in ["qr", "sub"] {
+                if let n = obj[k] as? [String: Any] {
+                    bytes += (n["tx"] as? Double ?? 0) + (n["rx"] as? Double ?? 0)
+                }
+            }
+            gb = bytes / 1e9
+        }
+        return Entry(date: Date(), okCount: ok, totalSites: total, sites: list, totalGB: gb)
+    }
+}
+
+struct WidgetView: View {
+    var entry: Entry
+    @Environment(\.widgetFamily) var family
+    let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+    let green = Color(red: 0.20, green: 0.90, blue: 0.55)
+    var quotaPct: Double { min(100, entry.totalGB / 5000 * 100) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("失落监控").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                Spacer()
+                Text("\(entry.okCount)/\(entry.totalSites) 正常")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(entry.okCount == entry.totalSites && entry.totalSites > 0 ? green : .red)
+            }
+            if family == .systemMedium {
+                HStack(spacing: 10) {
+                    ForEach(Array(entry.sites.prefix(6).enumerated()), id: \.offset) { _, s in
+                        VStack(spacing: 4) {
+                            Circle().fill(s.1 ? green : Color.red).frame(width: 9, height: 9)
+                            Text(s.0).font(.system(size: 10)).foregroundColor(.white.opacity(0.75)).lineLimit(1)
+                        }.frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(String(format: "%.2f GB", entry.totalGB))
+                    .font(.system(size: family == .systemMedium ? 24 : 20, weight: .bold)).foregroundColor(.white)
+                Text("/ 5TB").font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule().fill(cyan).frame(width: max(4, geo.size.width * CGFloat(quotaPct / 100)))
+                }
+            }.frame(height: 6)
+            Text(String(format: "本月额度已用 %.2f%%", quotaPct))
+                .font(.system(size: 11)).foregroundColor(.white.opacity(0.65))
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [Color(red: 0.05, green: 0.07, blue: 0.20),
+                                            Color(red: 0.10, green: 0.05, blue: 0.25)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+}
+
+@main
+struct StatusWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "StatusWidget", provider: Provider()) { entry in
+            WidgetView(entry: entry)
+        }
+        .configurationDisplayName("失落监控")
+        .description("6站状态与本月流量额度")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}

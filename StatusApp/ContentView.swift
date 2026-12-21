@@ -79,6 +79,7 @@ final class Store: ObservableObject {
 
 // MARK: - Helpers
 func fmt(_ b: Double) -> String {
+    if b >= 1e12 { return String(format: "%.2f TB", b / 1e12) }
     if b >= 1e9 { return String(format: "%.2f GB", b / 1e9) }
     if b >= 1e6 { return String(format: "%.1f MB", b / 1e6) }
     if b >= 1e3 { return String(format: "%.0f KB", b / 1e3) }
@@ -252,6 +253,24 @@ struct OverviewView: View {
                 ZStack {
                     Sparkline(values: store.rxHistory, color: cyan, height: 64)
                     Sparkline(values: store.txHistory, color: pink, height: 64)
+                }
+                let quota: Double = 5e12
+                let pct = min(100, total / quota * 100)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("本月额度 5TB").font(.system(size: 13)).foregroundColor(muted)
+                        Spacer()
+                        Text(String(format: "已用 %.2f%% · 剩 %@", pct, fmt(max(0, quota - total))))
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(cyan)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.12))
+                            Capsule().fill(LinearGradient(colors: [cyan, purple], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(4, geo.size.width * CGFloat(pct / 100)))
+                                .shadow(color: cyan.opacity(0.8), radius: 4)
+                        }
+                    }.frame(height: 8)
                 }
             }
         }

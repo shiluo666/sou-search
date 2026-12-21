@@ -1,0 +1,421 @@
+import SwiftUI
+
+// MARK: - Models
+struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node? }
+struct Sys: Decodable {
+    let cpu_pct: Double; let cpu_cores: Int; let load: [Double]
+    let mem_used: Double; let mem_total: Double; let disk_used: Double; let disk_total: Double
+    let uptime_sec: Double; let net_rx_total: Double; let net_tx_total: Double
+    let net_rx_rate: Double; let net_tx_rate: Double
+    struct Services: Decodable { let hysteria: Bool; let nginx: Bool }
+    let services: Services
+}
+struct Sites: Decodable {
+    struct Site: Decodable, Identifiable {
+        var id: String { name }
+        let name: String; let url: String?; let ok: Bool; let code: Int?; let ms: Int
+        let fails: Int?; let uptime24: Double?
+    }
+    let sites: [Site]; let updated_at: Double?
+}
+struct Tasks: Decodable {
+    struct Task: Decodable, Identifiable {
+        var id: String { name }
+        let name: String; let interval: String; let last: Double; let next: Double
+        let result: String; let ok: Bool
+    }
+    let tasks: [Task]; let updated_at: Double?
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published var traffic: Traffic?
+    @Published var sys: Sys?
+    @Published var sites: Sites?
+    @Published var tasks: Tasks?
+    @Published var lastOK: Date?
+    @Published var rxHistory: [Double] = []
+    @Published var txHistory: [Double] = []
+    @Published var msHistory: [String: [Double]] = [:]
+    private var timer: Timer?
+
+    func start() {
+        refresh()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+    func refresh() {
+        Task {
+            async let t: Traffic? = Self.get("traffic")
+            async let s: Sys? = Self.get("sys")
+            async let si: Sites? = Self.get("sites")
+            async let ta: Tasks? = Self.get("tasks")
+            let (tv, sv, siv, tav) = await (t, s, si, ta)
+            if let tv { traffic = tv }
+            if let sv {
+                sys = sv
+                rxHistory = Array((rxHistory + [sv.net_rx_rate]).suffix(40))
+                txHistory = Array((txHistory + [sv.net_tx_rate]).suffix(40))
+            }
+            if let siv {
+                sites = siv
+                for site in siv.sites {
+                    msHistory[site.name] = Array(((msHistory[site.name] ?? []) + [Double(site.ms)]).suffix(20))
+                }
+            }
+            if let tav { tasks = tav }
+            if tv != nil || sv != nil { lastOK = Date() }
+        }
+    }
+    static func get<T: Decodable>(_ path: String) async -> T? {
+        guard let url = URL(string: "https://status.shiluo.net/api/\(path)") else { return nil }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 8
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+// MARK: - Helpers
+func fmt(_ b: Double) -> String {
+    if b >= 1e9 { return String(format: "%.2f GB", b / 1e9) }
+    if b >= 1e6 { return String(format: "%.1f MB", b / 1e6) }
+    if b >= 1e3 { return String(format: "%.0f KB", b / 1e3) }
+    return String(format: "%.0f B", b)
+}
+func uptimeText(_ s: Double) -> String {
+    let d = Int(s) / 86400, h = Int(s) % 86400 / 3600, m = Int(s) % 3600 / 60
+    return d > 0 ? "\(d)天\(h)小时" : "\(h)小时\(m)分"
+}
+func timeText(_ ts: Double) -> String {
+    let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+    return f.string(from: Date(timeIntervalSince1970: ts))
+}
+
+let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+let purple = Color(red: 0.65, green: 0.45, blue: 0.98)
+let pink = Color(red: 0.96, green: 0.45, blue: 0.71)
+let green = Color(red: 0.20, green: 0.90, blue: 0.55)
+let muted = Color(red: 0.62, green: 0.68, blue: 0.82)
+
+struct GlassCard<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        content.padding(18)
+            .background(Color.white.opacity(0.055))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1))
+    }
+}
+
+struct Ring: View {
+    let pct: Double; let label: String; let color: Color
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Color.white.opacity(0.12), lineWidth: 9)
+                Circle().trim(from: 0, to: max(0.015, min(1, pct / 100)))
+                    .stroke(color, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .shadow(color: color.opacity(0.8), radius: 6)
+                Text("\(Int(pct.rounded()))%").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+            }.frame(width: 82, height: 82)
+            Text(label).font(.system(size: 14)).foregroundColor(muted)
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+struct Sparkline: View {
+    let values: [Double]; let color: Color; var height: CGFloat = 56
+    var body: some View {
+        GeometryReader { geo in
+            let maxV = max(values.max() ?? 1, 1)
+            let pts: [CGPoint] = values.enumerated().map { i, v in
+                CGPoint(x: values.count > 1 ? geo.size.width * CGFloat(i) / CGFloat(values.count - 1) : 0,
+                        y: geo.size.height - CGFloat(v / maxV) * (geo.size.height - 6) - 3)
+            }
+            ZStack {
+                if pts.count > 1 {
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: geo.size.height))
+                        pts.forEach { p.addLine(to: $0) }
+                        p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height)); p.closeSubpath()
+                    }.fill(LinearGradient(colors: [color.opacity(0.35), color.opacity(0.02)],
+                                           startPoint: .top, endPoint: .bottom))
+                    Path { p in p.move(to: pts[0]); pts.dropFirst().forEach { p.addLine(to: $0) } }
+                        .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .shadow(color: color.opacity(0.9), radius: 5)
+                }
+            }
+        }.frame(height: height)
+    }
+}
+
+struct Dot: View {
+    let ok: Bool
+    var body: some View {
+        Circle().fill(ok ? green : Color.red).frame(width: 10, height: 10)
+            .shadow(color: (ok ? green : Color.red).opacity(0.9), radius: 5)
+    }
+}
+
+struct Pill: View {
+    let text: String; let ok: Bool
+    var body: some View {
+        HStack(spacing: 6) { Dot(ok: ok); Text(text).font(.system(size: 14, weight: .semibold)) }
+            .foregroundColor(ok ? green : Color.red)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Color.white.opacity(0.06)).clipShape(Capsule())
+            .overlay(Capsule().stroke((ok ? green : Color.red).opacity(0.45), lineWidth: 1))
+    }
+}
+
+// MARK: - Views
+struct ContentView: View {
+    @StateObject var store = Store()
+    var body: some View {
+        TabView {
+            OverviewView(store: store)
+                .tabItem { Label("总览", systemImage: "gauge.with.dots.needle.50percent") }
+            SitesTasksView(store: store)
+                .tabItem { Label("网站与任务", systemImage: "server.rack") }
+        }
+        .tint(cyan)
+        .preferredColorScheme(.dark)
+        .onAppear { store.start() }
+    }
+}
+
+struct Background: View {
+    var body: some View {
+        ZStack {
+            Color(red: 0.03, green: 0.05, blue: 0.13)
+            RadialGradient(colors: [purple.opacity(0.45), .clear], center: .topTrailing, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [cyan.opacity(0.30), .clear], center: .leading, startRadius: 0, endRadius: 380)
+            RadialGradient(colors: [pink.opacity(0.28), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 420)
+        }.ignoresSafeArea()
+    }
+}
+
+struct OverviewView: View {
+    @ObservedObject var store: Store
+    var allOK: Bool { (store.sites?.sites.allSatisfy(\.ok) ?? false) && (store.sys?.services.hysteria ?? false) }
+    var body: some View {
+        ZStack {
+            Background()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 0) {
+                                Text("失落").foregroundColor(.white)
+                                Text("监控").foregroundStyle(LinearGradient(colors: [cyan, purple], startPoint: .leading, endPoint: .trailing))
+                            }.font(.system(size: 34, weight: .bold))
+                            Text("亚特兰大 VPS" + (store.sys.map { " · 已运行 \(uptimeText($0.uptime_sec))" } ?? " · 连接中…"))
+                                .font(.system(size: 15)).foregroundColor(muted)
+                        }
+                        Spacer()
+                        Pill(text: store.sites == nil ? "连接中" : (allOK ? "全部正常" : "有异常"), ok: allOK)
+                    }
+                    trafficCard
+                    HStack(spacing: 14) {
+                        nodeCard(title: "二维码节点", node: store.traffic?.qr, sub: "Hysteria2 · " + ((store.sys?.services.hysteria ?? false) ? "运行中" : "—"), color: cyan)
+                        nodeCard(title: "订阅节点", node: store.traffic?.sub, sub: "Loon + Clash 合并", color: purple)
+                    }
+                    sysCard
+                    sitesStrip
+                    Text(store.lastOK.map { "实时更新 · 每3秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接 status.shiluo.net…")
+                        .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
+                }.padding(18)
+            }.refreshable { store.refresh() }
+        }
+    }
+    var total: Double {
+        let q = store.traffic?.qr, s = store.traffic?.sub
+        return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0)
+    }
+    var trafficCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("节点总流量").foregroundColor(muted)
+                    Spacer()
+                    Text("实时更新 · 3秒").font(.system(size: 14, weight: .semibold)).foregroundColor(cyan)
+                }.font(.system(size: 15))
+                Text(fmt(total)).font(.system(size: 44, weight: .bold)).foregroundColor(.white)
+                HStack(spacing: 18) {
+                    Text("↓ 下载 \(fmt(store.sys?.net_rx_rate ?? 0))/s").foregroundColor(cyan)
+                    Text("↑ 上传 \(fmt(store.sys?.net_tx_rate ?? 0))/s").foregroundColor(pink)
+                }.font(.system(size: 15, weight: .semibold))
+                ZStack {
+                    Sparkline(values: store.rxHistory, color: cyan, height: 64)
+                    Sparkline(values: store.txHistory, color: pink, height: 64)
+                }
+            }
+        }
+    }
+    func nodeCard(title: String, node: Traffic.Node?, sub: String, color: Color) -> some View {
+        let t = (node?.tx ?? 0) + (node?.rx ?? 0)
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text(title).foregroundColor(muted); Spacer(); Dot(ok: node != nil) }
+                    .font(.system(size: 15))
+                Text(fmt(t)).font(.system(size: 26, weight: .bold)).foregroundColor(.white)
+                Text(sub).font(.system(size: 13)).foregroundColor(muted)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(color).frame(width: geo.size.width * CGFloat(total > 0 ? t / total : 0))
+                            .shadow(color: color.opacity(0.8), radius: 4)
+                    }
+                }.frame(height: 6)
+            }
+        }
+    }
+    var sysCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("VPS 运行状态").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+                    Spacer()
+                    if let s = store.sys {
+                        Text("\(s.cpu_cores)核 · \(fmt(s.mem_total))内存 · \(fmt(s.disk_total))磁盘")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    }
+                }
+                if let s = store.sys {
+                    HStack {
+                        Ring(pct: s.cpu_pct, label: "CPU", color: cyan)
+                        Ring(pct: s.mem_total > 0 ? s.mem_used / s.mem_total * 100 : 0, label: "内存", color: purple)
+                        Ring(pct: s.disk_total > 0 ? s.disk_used / s.disk_total * 100 : 0, label: "磁盘", color: pink)
+                    }
+                    HStack(spacing: 16) {
+                        HStack(spacing: 6) { Dot(ok: s.services.hysteria); Text("Hysteria 节点") }
+                        HStack(spacing: 6) { Dot(ok: s.services.nginx); Text("nginx 网站") }
+                        Spacer()
+                        Text("负载 " + s.load.map { String(format: "%.2f", $0) }.joined(separator: " / "))
+                            .foregroundColor(muted)
+                    }.font(.system(size: 14)).foregroundColor(.white)
+                } else {
+                    Text("加载中…").foregroundColor(muted)
+                }
+            }
+        }
+    }
+    var sitesStrip: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("网站状态").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+                    Spacer()
+                    if let sites = store.sites?.sites {
+                        let ok = sites.filter(\.ok).count
+                        Text("\(ok)/\(sites.count) 正常").font(.system(size: 14)).foregroundColor(muted)
+                    }
+                }
+                if let sites = store.sites?.sites {
+                    HStack {
+                        ForEach(sites) { site in
+                            VStack(spacing: 8) {
+                                Dot(ok: site.ok).scaleEffect(1.3)
+                                Text(site.name.components(separatedBy: " ").first ?? site.name)
+                                    .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                            }.frame(maxWidth: .infinity)
+                        }
+                    }
+                } else { Text("加载中…").foregroundColor(muted) }
+            }
+        }
+    }
+}
+
+struct SitesTasksView: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        ZStack {
+            Background()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 0) {
+                                Text("网站").foregroundColor(.white)
+                                Text("与任务").foregroundStyle(LinearGradient(colors: [cyan, purple], startPoint: .leading, endPoint: .trailing))
+                            }.font(.system(size: 34, weight: .bold))
+                            Text("每分钟巡检 · 异常推送到 Telegram").font(.system(size: 15)).foregroundColor(muted)
+                        }
+                        Spacer()
+                        Pill(text: "巡检中", ok: true)
+                    }
+                    if let sites = store.sites?.sites {
+                        let ok = sites.filter(\.ok).count
+                        GlassCard {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("\(ok) / \(sites.count)").font(.system(size: 40, weight: .bold))
+                                        .foregroundColor(ok == sites.count ? green : Color.red)
+                                    Text((ok == sites.count ? "全部站点正常" : "有站点异常")
+                                         + (sites.first?.uptime24.map { " · 24h 可用率 \(String(format: "%.0f", $0))%" } ?? ""))
+                                        .font(.system(size: 14)).foregroundColor(muted)
+                                }
+                                Spacer()
+                                Sparkline(values: sites.map { Double($0.ms) }, color: green, height: 48)
+                                    .frame(width: 110)
+                            }
+                        }
+                    }
+                    Text("网站状态").font(.system(size: 20, weight: .bold)).foregroundColor(.white)
+                    GlassCard {
+                        VStack(spacing: 0) {
+                            ForEach(Array((store.sites?.sites ?? []).enumerated()), id: \.element.id) { i, site in
+                                HStack(spacing: 12) {
+                                    Dot(ok: site.ok)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(site.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                        Text(site.url?.replacingOccurrences(of: "https://", with: "") ?? "")
+                                            .font(.system(size: 13)).foregroundColor(muted)
+                                    }
+                                    Spacer()
+                                    Sparkline(values: store.msHistory[site.name] ?? [], color: green, height: 26)
+                                        .frame(width: 64)
+                                    Text(site.ok ? "\(site.ms)ms" : "异常")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(site.ok ? cyan : Color.red)
+                                        .frame(width: 64, alignment: .trailing)
+                                }.padding(.vertical, 12)
+                                if i < (store.sites?.sites.count ?? 0) - 1 {
+                                    Divider().background(Color.white.opacity(0.1))
+                                }
+                            }
+                            if store.sites == nil { Text("加载中…").foregroundColor(muted) }
+                        }
+                    }
+                    Text("任务中心").font(.system(size: 20, weight: .bold)).foregroundColor(.white)
+                    GlassCard {
+                        VStack(spacing: 0) {
+                            ForEach(Array((store.tasks?.tasks ?? []).enumerated()), id: \.element.id) { i, task in
+                                HStack(spacing: 12) {
+                                    Dot(ok: task.ok)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(task.name).font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                        Text("\(task.interval) · 上次 \(timeText(task.last)) · 下次约 \(timeText(task.next))")
+                                            .font(.system(size: 13)).foregroundColor(muted)
+                                        Text(task.result).font(.system(size: 13)).foregroundColor(muted)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                }.padding(.vertical, 12)
+                                if i < (store.tasks?.tasks.count ?? 0) - 1 {
+                                    Divider().background(Color.white.opacity(0.1))
+                                }
+                            }
+                            if store.tasks == nil { Text("加载中…").foregroundColor(muted) }
+                        }
+                    }
+                }.padding(18)
+            }.refreshable { store.refresh() }
+        }
+    }
+}

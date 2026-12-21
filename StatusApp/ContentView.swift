@@ -1,5 +1,6 @@
 import SwiftUI
 import ActivityKit
+import CryptoKit
 
 // MARK: - Models
 struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node? }
@@ -28,6 +29,16 @@ struct Tasks: Decodable {
     let tasks: [Task]; let updated_at: Double?
 }
 
+struct Stress: Decodable {
+    let ok: Bool; let running: Bool; let elapsed: Int?; let intensity: Int?
+    struct Result: Decodable {
+        let duration_sec: Int; let peak_cpu_pct: Double
+        let peak_rx_mbps: Int; let peak_tx_mbps: Int
+        let total_rx_gb: Double; let total_tx_gb: Double
+    }
+    let result: Result?
+}
+
 @MainActor
 final class Store: ObservableObject {
     @Published var traffic: Traffic?
@@ -40,6 +51,9 @@ final class Store: ObservableObject {
     @Published var msHistory: [String: [Double]] = [:]
     private var timer: Timer?
     @Published var liveOn = false
+    @Published var stress: Stress?
+    @Published var intensity: Double = 100
+    @Published var stressBusy = false
     private var activity: Activity<StatusAttributes>?
 
     func toggleLive() {
@@ -94,10 +108,39 @@ final class Store: ObservableObject {
             }
             if let tav { tasks = tav }
             if tv != nil || sv != nil { lastOK = Date() }
+            if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
                 await activity.update(.init(state: currentState(), staleDate: nil))
             }
         }
+    }
+    static func stressKey() -> String {
+        let bytes: [UInt8] = [63, 98, 62, 104, 104, 62, 60, 109, 106, 104, 107, 63, 59, 105, 105, 110, 60, 99, 98, 105, 108, 111, 56, 106, 108, 60, 104, 57, 106, 107, 104, 109, 107, 59, 109, 60, 63, 59, 107, 57, 104, 104, 110, 108, 63, 106, 63, 106]
+        return String(bytes: bytes.map { $0 ^ 0x5A }, encoding: .utf8) ?? ""
+    }
+    static func stressCall(_ action: String, intensity: Int?) async -> Stress? {
+        let i = intensity.map(String.init) ?? ""
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data(stressKey().utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(action)\(i)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        guard let url = URL(string: "https://status.shiluo.net/api/stress?a=\(action)&i=\(i)&t=\(t)&s=\(sig)") else { return nil }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 8
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        return try? JSONDecoder().decode(Stress.self, from: data)
+    }
+    func toggleStress() {
+        stressBusy = true
+        Task {
+            _ = await Self.stressCall("toggle", intensity: Int(intensity))
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if let st = await Self.stressCall("status", intensity: nil) { stress = st }
+            stressBusy = false
+        }
+    }
+    func applyIntensity() {
+        guard stress?.running == true else { return }
+        Task { _ = await Self.stressCall("set", intensity: Int(intensity)) }
     }
     static func get<T: Decodable>(_ path: String) async -> T? {
         guard let url = URL(string: "https://status.shiluo.net/api/\(path)") else { return nil }
@@ -267,6 +310,7 @@ struct OverviewView: View {
                     }
                     quotaCard
                     sysCard
+                    stressCard
                     sitesStrip
                     GlassCard {
                         HStack {
@@ -378,6 +422,65 @@ struct OverviewView: View {
                     Text("加载中…").foregroundColor(muted)
                 }
             }
+        }
+    }
+    var stressCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("压力测试").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+                    Spacer()
+                    if store.stress?.running == true {
+                        Text("压测中 · \(store.stress?.elapsed ?? 0)秒")
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(pink)
+                    } else {
+                        Text("开关式 · 30分钟自动停").font(.system(size: 13)).foregroundColor(muted)
+                    }
+                }
+                HStack(spacing: 12) {
+                    Text("强度").font(.system(size: 15)).foregroundColor(muted)
+                    Slider(value: $store.intensity, in: 0...100, step: 5) { editing in
+                        if !editing { store.applyIntensity() }
+                    }.tint(pink)
+                    Text("\(Int(store.intensity))%").font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white).frame(width: 52, alignment: .trailing).monospacedDigit()
+                }
+                if store.stress?.running == true, let sys = store.sys {
+                    stressBar(label: "CPU", pct: sys.cpu_pct, text: "\(Int(sys.cpu_pct))%", color: pink)
+                    stressBar(label: "下载", pct: min(100, sys.net_rx_rate / 6.5e7 * 100),
+                              text: "\(fmt(sys.net_rx_rate))/s", color: cyan)
+                    stressBar(label: "上传", pct: min(100, sys.net_tx_rate / 3.5e7 * 100),
+                              text: "\(fmt(sys.net_tx_rate))/s", color: purple)
+                }
+                Button {
+                    store.toggleStress()
+                } label: {
+                    Text(store.stressBusy ? "处理中…" : (store.stress?.running == true ? "停止压测" : "开始压测 · 拉满"))
+                        .font(.system(size: 17, weight: .bold)).foregroundColor(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        .background(LinearGradient(colors: store.stress?.running == true ? [Color.red, pink] : [pink, purple],
+                                                   startPoint: .leading, endPoint: .trailing))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }.disabled(store.stressBusy)
+                if store.stress?.running != true, let r = store.stress?.result {
+                    Text("上次：\(r.duration_sec)秒 · CPU峰值\(Int(r.peak_cpu_pct))% · 下载峰值\(r.peak_rx_mbps)Mbps · 上传峰值\(r.peak_tx_mbps)Mbps · 共跑\(String(format: "%.2f", r.total_rx_gb + r.total_tx_gb))GB")
+                        .font(.system(size: 13)).foregroundColor(muted)
+                }
+            }
+        }
+    }
+    func stressBar(label: String, pct: Double, text: String, color: Color) -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.system(size: 13)).foregroundColor(muted).frame(width: 36, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(color).frame(width: max(4, geo.size.width * CGFloat(min(100, pct) / 100)))
+                        .shadow(color: color.opacity(0.8), radius: 4)
+                }
+            }.frame(height: 8)
+            Text(text).font(.system(size: 13, weight: .semibold)).foregroundColor(color)
+                .frame(width: 86, alignment: .trailing).monospacedDigit()
         }
     }
     var sitesStrip: some View {

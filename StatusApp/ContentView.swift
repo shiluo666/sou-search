@@ -1,4 +1,5 @@
 import SwiftUI
+import ActivityKit
 
 // MARK: - Models
 struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node? }
@@ -38,6 +39,30 @@ final class Store: ObservableObject {
     @Published var txHistory: [Double] = []
     @Published var msHistory: [String: [Double]] = [:]
     private var timer: Timer?
+    @Published var liveOn = false
+    private var activity: Activity<StatusAttributes>?
+
+    func toggleLive() {
+        if liveOn {
+            liveOn = false
+            Task { await activity?.end(nil, dismissalPolicy: .immediate); activity = nil }
+        } else {
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+            let state = currentState()
+            do {
+                activity = try Activity.request(attributes: StatusAttributes(title: "失落监控"),
+                                                content: .init(state: state, staleDate: nil))
+                liveOn = true
+            } catch { liveOn = false }
+        }
+    }
+    func currentState() -> StatusAttributes.ContentState {
+        let q = traffic?.qr, su = traffic?.sub
+        let total = (q?.tx ?? 0) + (q?.rx ?? 0) + (su?.tx ?? 0) + (su?.rx ?? 0)
+        return .init(rxRate: sys?.net_rx_rate ?? 0, txRate: sys?.net_tx_rate ?? 0,
+                     okCount: sites?.sites.filter(\.ok).count ?? 0,
+                     totalSites: sites?.sites.count ?? 0, totalGB: total / 1e9)
+    }
 
     func start() {
         refresh()
@@ -67,6 +92,9 @@ final class Store: ObservableObject {
             }
             if let tav { tasks = tav }
             if tv != nil || sv != nil { lastOK = Date() }
+            if liveOn, let activity {
+                await activity.update(.init(state: currentState(), staleDate: nil))
+            }
         }
     }
     static func get<T: Decodable>(_ path: String) async -> T? {
@@ -227,6 +255,17 @@ struct OverviewView: View {
                     }
                     sysCard
                     sitesStrip
+                    GlassCard {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("灵动岛实时速率").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                Text("锁屏和灵动岛显示上下行与站状态").font(.system(size: 13)).foregroundColor(muted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(get: { store.liveOn }, set: { _ in store.toggleLive() }))
+                                .labelsHidden().tint(cyan)
+                        }
+                    }
                     Text(store.lastOK.map { "实时更新 · 每1秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接 status.shiluo.net…")
                         .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
                 }.padding(18)

@@ -12,6 +12,8 @@
 		AA0000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000014 /* Assets.xcassets */; };
 		BB0000000000000000000001 /* StatusWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000011 /* StatusWidget.swift */; };
 		BB0000000000000000000002 /* StatusWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000010 /* StatusWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CC0000000000000000000001 /* StatusAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000011 /* StatusAttributes.swift */; };
+		CC0000000000000000000002 /* StatusAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000012 /* StatusAttributes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -23,6 +25,8 @@
 		BB0000000000000000000010 /* StatusWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StatusWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000011 /* StatusWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusWidget.swift; sourceTree = "<group>"; };
 		BB0000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CC0000000000000000000011 /* StatusAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusAttributes.swift; sourceTree = "<group>"; };
+		CC0000000000000000000012 /* StatusAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusAttributes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +75,7 @@
 			children = (
 				AA0000000000000000000011 /* StatusAppApp.swift */,
 				AA0000000000000000000012 /* ContentView.swift */,
+				CC0000000000000000000011 /* StatusAttributes.swift */,
 				AA0000000000000000000014 /* Assets.xcassets */,
 				AA0000000000000000000015 /* Info.plist */,
 			);
@@ -90,6 +95,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000000000000000000011 /* StatusWidget.swift */,
+				CC0000000000000000000012 /* StatusAttributes.swift */,
 				BB0000000000000000000015 /* Info.plist */,
 			);
 			path = StatusWidget;
@@ -193,6 +199,7 @@
 			files = (
 				AA0000000000000000000001 /* StatusAppApp.swift in Sources */,
 				AA0000000000000000000002 /* ContentView.swift in Sources */,
+				CC0000000000000000000001 /* StatusAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -201,6 +208,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB0000000000000000000001 /* StatusWidget.swift in Sources */,
+				CC0000000000000000000002 /* StatusAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -228,7 +236,7 @@
 		AA0000000000000000000070 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -236,7 +244,7 @@
 		AA0000000000000000000071 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -249,7 +257,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = StatusApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -270,7 +278,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = StatusApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -290,7 +298,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = StatusWidget/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -312,7 +320,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = StatusWidget/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

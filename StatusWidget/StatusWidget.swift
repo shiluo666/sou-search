@@ -100,7 +100,6 @@ struct WidgetView: View {
     }
 }
 
-@main
 struct StatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "StatusWidget", provider: Provider()) { entry in
@@ -109,5 +108,74 @@ struct StatusWidget: Widget {
         .configurationDisplayName("失落监控")
         .description("6站状态与本月流量额度")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+import ActivityKit
+
+func rateText(_ b: Double) -> String {
+    if b >= 1e6 { return String(format: "%.1f MB/s", b / 1e6) }
+    if b >= 1e3 { return String(format: "%.0f KB/s", b / 1e3) }
+    return String(format: "%.0f B/s", b)
+}
+
+struct StatusLiveActivity: Widget {
+    let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+    let pink = Color(red: 0.96, green: 0.45, blue: 0.71)
+    let green = Color(red: 0.20, green: 0.90, blue: 0.55)
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: StatusAttributes.self) { context in
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("失落监控").font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                    Text("\(context.state.okCount)/\(context.state.totalSites) 站正常 · \(String(format: "%.2f GB", context.state.totalGB))")
+                        .font(.system(size: 12)).foregroundColor(.white.opacity(0.7))
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("↓ \(rateText(context.state.rxRate))").foregroundColor(cyan)
+                    Text("↑ \(rateText(context.state.txRate))").foregroundColor(pink)
+                }.font(.system(size: 14, weight: .semibold))
+            }
+            .padding(16)
+            .activityBackgroundTint(Color(red: 0.05, green: 0.07, blue: 0.20))
+            .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("失落监控").font(.system(size: 14, weight: .bold))
+                        Text("\(context.state.okCount)/\(context.state.totalSites) 站正常")
+                            .font(.system(size: 12))
+                            .foregroundColor(context.state.okCount == context.state.totalSites ? green : .red)
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("↓ \(rateText(context.state.rxRate))").foregroundColor(cyan)
+                        Text("↑ \(rateText(context.state.txRate))").foregroundColor(pink)
+                    }.font(.system(size: 14, weight: .semibold))
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    Text("本月流量 \(String(format: "%.2f GB", context.state.totalGB)) / 5TB")
+                        .font(.system(size: 12)).foregroundColor(.white.opacity(0.7))
+                }
+            } compactLeading: {
+                Image(systemName: "waveform.path.ecg").foregroundColor(cyan)
+            } compactTrailing: {
+                Text("↓\(rateText(context.state.rxRate))")
+                    .font(.system(size: 12, weight: .semibold)).foregroundColor(cyan)
+            } minimal: {
+                Image(systemName: "waveform.path.ecg").foregroundColor(cyan)
+            }
+        }
+    }
+}
+
+@main
+struct StatusWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        StatusWidget()
+        StatusLiveActivity()
     }
 }

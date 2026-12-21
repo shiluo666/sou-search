@@ -42,7 +42,7 @@ final class Store: ObservableObject {
     func start() {
         refresh()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
@@ -226,7 +226,7 @@ struct OverviewView: View {
                     }
                     sysCard
                     sitesStrip
-                    Text(store.lastOK.map { "实时更新 · 每3秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接 status.shiluo.net…")
+                    Text(store.lastOK.map { "实时更新 · 每1秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接 status.shiluo.net…")
                         .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
                 }.padding(18)
             }.refreshable { store.refresh() }
@@ -242,7 +242,7 @@ struct OverviewView: View {
                 HStack {
                     Text("节点总流量").foregroundColor(muted)
                     Spacer()
-                    Text("实时更新 · 3秒").font(.system(size: 14, weight: .semibold)).foregroundColor(cyan)
+                    Text("实时更新 · 1秒").font(.system(size: 14, weight: .semibold)).foregroundColor(cyan)
                 }.font(.system(size: 15))
                 Text(fmt(total)).font(.system(size: 44, weight: .bold)).foregroundColor(.white)
                 HStack(spacing: 18) {

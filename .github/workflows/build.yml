@@ -15,25 +15,31 @@ jobs:
           base64 -D -i icons/icon-1024.png.b64 -o SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png
           sips -z 180 180 SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out SouSearch/Assets.xcassets/AppIcon.appiconset/icon-180.png
           sips -z 120 120 SouSearch/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out SouSearch/Assets.xcassets/AppIcon.appiconset/icon-120.png
-      - name: Build unsigned app
+          base64 -D -i status-icons/icon-1024.png.b64 -o StatusApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          sips -z 180 180 StatusApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out StatusApp/Assets.xcassets/AppIcon.appiconset/icon-180.png
+          sips -z 120 120 StatusApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out StatusApp/Assets.xcassets/AppIcon.appiconset/icon-120.png
+      - name: Build unsigned apps
         run: |
-          xcodebuild -project SouSearch.xcodeproj -scheme SouSearch -configuration Release \
-            -sdk iphoneos -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
-      - name: Package IPA
+          xcodebuild -project SouSearch.xcodeproj -scheme SouSearch -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -project StatusApp.xcodeproj -scheme StatusApp -configuration Release -sdk iphoneos -derivedDataPath build-status CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPAs
         run: |
-          mkdir -p Payload
+          mkdir -p Payload PayloadStatus/Payload
           cp -R build/Build/Products/Release-iphoneos/SouSearch.app Payload/
           zip -r SouSearch.ipa Payload
-          ls -lh SouSearch.ipa
+          cp -R build-status/Build/Products/Release-iphoneos/StatusApp.app PayloadStatus/Payload/
+          cd PayloadStatus && zip -r ../StatusApp.ipa Payload && cd ..
       - uses: actions/upload-artifact@v4
         with:
-          name: SouSearch-ipa
-          path: SouSearch.ipa
-      - name: Release IPA
+          name: ipas
+          path: |
+            SouSearch.ipa
+            StatusApp.ipa
+      - name: Release IPAs
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: SouSearch build ${{ github.run_number }}
-          files: SouSearch.ipa
+          name: Build ${{ github.run_number }}
+          files: |
+            SouSearch.ipa
+            StatusApp.ipa

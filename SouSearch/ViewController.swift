@@ -9,8 +9,8 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
     // worked and fails over to the other one when the home page fails to
     // load or stalls; the toolbar entry button lets the user pin either.
     private enum EntryMode: String { case auto, primary, backup }
-    private let primaryHost = "sou.shiluo.net"
-    private let backupHost = "sou.slsms.top"
+    private let primaryHost = "jp.shiluo.net"
+    private let backupHost = "sou.shiluo.net"
     private var entryMode: EntryMode {
         get { EntryMode(rawValue: UserDefaults.standard.string(forKey: "souEntryMode") ?? "") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "souEntryMode") }
@@ -42,7 +42,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         host == primaryHost ? backupHost : primaryHost
     }
     private func entryName(_ host: String) -> String {
-        host == primaryHost ? "主入口" : "备用入口"
+        host == primaryHost ? "日本入口" : "美国入口"
     }
     // Pending home-entry load per tab, for the stall watchdog + failover.
     // generation guards against a stale timer firing after a newer load.
@@ -82,7 +82,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         backButton = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(goBack))
         forwardButton = UIBarButtonItem(image: UIImage(systemName: "chevron.right"), style: .plain, target: self, action: #selector(goForward))
         let home = UIBarButtonItem(image: UIImage(systemName: "house"), style: .plain, target: self, action: #selector(goHome))
-        entryButton = UIBarButtonItem(title: "自动·主", style: .plain, target: nil, action: nil)
+        entryButton = UIBarButtonItem(title: "自动·日", style: .plain, target: nil, action: nil)
         entryButton.menu = makeEntryMenu()
         tabsButton = UIBarButtonItem(title: "1", style: .plain, target: self, action: #selector(showTabs))
         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(newTabTapped))
@@ -291,17 +291,17 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         }
         return UIMenu(title: "入口切换", children: [
             action("自动切换（失败自动换）", .auto),
-            action("主入口 sou.shiluo.net", .primary),
-            action("备用入口 sou.slsms.top", .backup)
+            action("日本入口 jp.shiluo.net", .primary),
+            action("美国入口 sou.shiluo.net", .backup)
         ])
     }
 
     private func updateEntryButton() {
         guard entryButton != nil else { return }
         switch entryMode {
-        case .auto: entryButton.title = currentHost == primaryHost ? "自动·主" : "自动·备"
-        case .primary: entryButton.title = "主入口"
-        case .backup: entryButton.title = "备用"
+        case .auto: entryButton.title = currentHost == primaryHost ? "自动·日" : "自动·美"
+        case .primary: entryButton.title = "日本"
+        case .backup: entryButton.title = "美国"
         }
         entryButton.menu = makeEntryMenu()
     }

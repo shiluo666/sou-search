@@ -2,7 +2,54 @@ import UIKit
 import WebKit
 
 class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
-    private let homeURL = URL(string: "https://sou.shiluo.net")!
+    // Primary / backup entry hosts (2026-12-22): direct access to
+    // sou.shiluo.net is intermittently unreachable from mainland networks
+    // (Cloudflare free anycast), so the same search is also served at
+    // sou.slsms.top. Mode "auto" (default) starts on the last entry that
+    // worked and fails over to the other one when the home page fails to
+    // load or stalls; the toolbar entry button lets the user pin either.
+    private enum EntryMode: String { case auto, primary, backup }
+    private let primaryHost = "sou.shiluo.net"
+    private let backupHost = "sou.slsms.top"
+    private var entryMode: EntryMode {
+        get { EntryMode(rawValue: UserDefaults.standard.string(forKey: "souEntryMode") ?? "") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "souEntryMode") }
+    }
+    // Entry currently in use. In auto mode this is persisted so the next
+    // launch starts on whichever entry worked last.
+    private var currentHost: String {
+        get {
+            switch entryMode {
+            case .primary: return primaryHost
+            case .backup: return backupHost
+            case .auto:
+                let saved = UserDefaults.standard.string(forKey: "souAutoHost") ?? ""
+                return (saved == backupHost) ? backupHost : primaryHost
+            }
+        }
+        set {
+            if entryMode == .auto {
+                UserDefaults.standard.set(newValue, forKey: "souAutoHost")
+            }
+            updateEntryButton()
+        }
+    }
+    private var homeURL: URL { URL(string: "https://\(currentHost)")! }
+    private func isEntryHost(_ host: String?) -> Bool {
+        host == primaryHost || host == backupHost
+    }
+    private func otherHost(_ host: String) -> String {
+        host == primaryHost ? backupHost : primaryHost
+    }
+    private func entryName(_ host: String) -> String {
+        host == primaryHost ? "主入口" : "备用入口"
+    }
+    // Pending home-entry load per tab, for the stall watchdog + failover.
+    // generation guards against a stale timer firing after a newer load.
+    private var pendingEntryLoad: [ObjectIdentifier: (host: String, url: URL, generation: Int, triedOther: Bool)] = [:]
+    private var loadGeneration = 0
+    private var entryButton: UIBarButtonItem!
+    private var toastLabel: UILabel!
     private var tabs: [WKWebView] = []
     private var current = 0
     private var container: UIView!
@@ -35,10 +82,13 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         backButton = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(goBack))
         forwardButton = UIBarButtonItem(image: UIImage(systemName: "chevron.right"), style: .plain, target: self, action: #selector(goForward))
         let home = UIBarButtonItem(image: UIImage(systemName: "house"), style: .plain, target: self, action: #selector(goHome))
+        entryButton = UIBarButtonItem(title: "自动·主", style: .plain, target: nil, action: nil)
+        entryButton.menu = makeEntryMenu()
         tabsButton = UIBarButtonItem(title: "1", style: .plain, target: self, action: #selector(showTabs))
         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(newTabTapped))
         let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-        toolbar.items = [backButton, flex, forwardButton, flex, home, flex, tabsButton, flex, add]
+        toolbar.items = [backButton, flex, forwardButton, flex, home, flex, entryButton, flex, tabsButton, flex, add]
+        updateEntryButton()
 
         // Loading progress: taps (history, result, relay links) get instant
         // feedback instead of a frozen-looking page for 1-3s.
@@ -48,6 +98,18 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         progressBar.trackTintColor = .clear
         progressBar.alpha = 0
         view.addSubview(progressBar)
+
+        // Small pill toast, e.g. "已切换备用入口" after an auto failover.
+        toastLabel = UILabel()
+        toastLabel.translatesAutoresizingMaskIntoConstraints = false
+        toastLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        toastLabel.textColor = .white
+        toastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        toastLabel.textAlignment = .center
+        toastLabel.layer.cornerRadius = 14
+        toastLabel.layer.masksToBounds = true
+        toastLabel.alpha = 0
+        view.addSubview(toastLabel)
 
         NSLayoutConstraint.activate([
             container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -60,7 +122,11 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             progressBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             progressBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             progressBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            progressBar.heightAnchor.constraint(equalToConstant: 2.5)
+            progressBar.heightAnchor.constraint(equalToConstant: 2.5),
+            toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            toastLabel.heightAnchor.constraint(equalToConstant: 28),
+            toastLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 150)
         ])
         NotificationCenter.default.addObserver(
             self, selector: #selector(appWillEnterForeground),
@@ -151,7 +217,11 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         current = tabs.count - 1
         lastURLs[ObjectIdentifier(wv)] = url
         showCurrent()
-        wv.load(URLRequest(url: url))
+        if isEntryHost(url.host) {
+            loadEntryHome(in: wv, url: url)
+        } else {
+            wv.load(URLRequest(url: url))
+        }
     }
 
     private func showCurrent() {
@@ -193,7 +263,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         if webView.canGoBack {
             webView.goBack()
         } else {
-            webView.load(URLRequest(url: homeURL))
+            loadEntryHome(in: webView)
         }
     }
     @objc private func goForward() {
@@ -209,8 +279,91 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         return true
     }
-    @objc private func goHome() { webView.load(URLRequest(url: homeURL)) }
+    @objc private func goHome() { loadEntryHome(in: webView) }
     @objc private func newTabTapped() { addTab(url: homeURL) }
+
+    // MARK: - Primary / backup entry switching
+    private func makeEntryMenu() -> UIMenu {
+        func action(_ title: String, _ mode: EntryMode) -> UIAction {
+            UIAction(title: title, state: entryMode == mode ? .on : .off) { [weak self] _ in
+                self?.selectEntryMode(mode)
+            }
+        }
+        return UIMenu(title: "入口切换", children: [
+            action("自动切换（失败自动换）", .auto),
+            action("主入口 sou.shiluo.net", .primary),
+            action("备用入口 sou.slsms.top", .backup)
+        ])
+    }
+
+    private func updateEntryButton() {
+        guard entryButton != nil else { return }
+        switch entryMode {
+        case .auto: entryButton.title = currentHost == primaryHost ? "自动·主" : "自动·备"
+        case .primary: entryButton.title = "主入口"
+        case .backup: entryButton.title = "备用"
+        }
+        entryButton.menu = makeEntryMenu()
+    }
+
+    private func selectEntryMode(_ mode: EntryMode) {
+        entryMode = mode
+        if mode == .auto {
+            // Re-probe from the primary; failover kicks in if it stalls.
+            UserDefaults.standard.set(primaryHost, forKey: "souAutoHost")
+        }
+        updateEntryButton()
+        showToast(mode == .auto ? "自动切换入口" : "已切换\(entryName(currentHost))")
+        loadEntryHome(in: webView)
+    }
+
+    private func showToast(_ text: String) {
+        guard toastLabel != nil else { return }
+        toastLabel.text = "  \(text)  "
+        UIView.animate(withDuration: 0.25) { self.toastLabel.alpha = 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            UIView.animate(withDuration: 0.4) { self?.toastLabel.alpha = 0 }
+        }
+    }
+
+    // Load the search home on the current entry and arm the failover
+    // watchdog. Only entry-host loads are tracked: relay/other sites
+    // failing must never trigger an entry switch.
+    private func loadEntryHome(in wv: WKWebView, url: URL? = nil, triedOther: Bool = false) {
+        let target = url ?? homeURL
+        armEntryWatchdog(wv, url: target, triedOther: triedOther)
+        wv.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+    }
+
+
+    // Stall watchdog: if the entry page hasn't even committed in 6s
+    // (the "主页打不开/加载很慢" case), switch to the other entry
+    // instead of leaving the user staring at a spinner.
+    private func armEntryWatchdog(_ wv: WKWebView, url: URL, triedOther: Bool = false) {
+        loadGeneration += 1
+        let gen = loadGeneration
+        pendingEntryLoad[ObjectIdentifier(wv)] = (url.host ?? currentHost, url, gen, triedOther)
+        guard entryMode == .auto, !triedOther else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self, weak wv] in
+            guard let self = self, let wv = wv,
+                  let pending = self.pendingEntryLoad[ObjectIdentifier(wv)],
+                  pending.generation == gen else { return }
+            self.failOver(wv, from: pending)
+        }
+    }
+
+    private func failOver(_ wv: WKWebView,
+                          from pending: (host: String, url: URL, generation: Int, triedOther: Bool)) {
+        guard entryMode == .auto, !pending.triedOther else { return }
+        let next = otherHost(pending.host)
+        var comps = URLComponents(url: pending.url, resolvingAgainstBaseURL: false)
+        comps?.host = next
+        guard let url = comps?.url else { return }
+        currentHost = next
+        showToast("已切换\(entryName(next))")
+        wv.stopLoading()
+        loadEntryHome(in: wv, url: url, triedOther: true)
+    }
 
     // MARK: - Background freeze recovery
     // Heavy relay pages get their web-content process killed while the app
@@ -246,7 +399,11 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         terminated.remove(id)
         let target = lastURLs[id] ?? wv.url ?? homeURL
         wv.stopLoading()
-        wv.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+        if isEntryHost(target.host) {
+            loadEntryHome(in: wv, url: target)
+        } else {
+            wv.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
     }
 
     @objc private func showTabs() {
@@ -327,6 +484,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         observations[id] = nil
         lastURLs[id] = nil
         terminated.remove(id)
+        pendingEntryLoad[id] = nil
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.uiDelegate = nil
@@ -343,7 +501,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             tabs.append(wv)
             current = 0
             lastURLs[ObjectIdentifier(wv)] = homeURL
-            wv.load(URLRequest(url: homeURL))
+            loadEntryHome(in: wv)
         } else if i < current {
             current -= 1
         } else if current >= tabs.count {
@@ -368,7 +526,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         tabs.append(wv)
         current = 0
         lastURLs[ObjectIdentifier(wv)] = homeURL
-        wv.load(URLRequest(url: homeURL))
+        loadEntryHome(in: wv)
         showCurrent()
         tableView?.reloadData()
         updateToolbar()
@@ -379,17 +537,33 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         (overview?.viewWithTag(100) as? UILabel)?.text = "标签页 (\(tabs.count))"
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { updateToolbar() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let host = webView.url?.host, isEntryHost(host), entryMode == .auto {
+            // Remember the entry that actually worked for next launch.
+            if currentHost != host { currentHost = host }
+        }
+        updateToolbar()
+    }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         terminated.remove(ObjectIdentifier(webView))
+        // Page started rendering: disarm the stall watchdog.
+        pendingEntryLoad[ObjectIdentifier(webView)] = nil
         updateToolbar()
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         updateToolbar()
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        // A cancelled load (new tap while loading) is not an error state.
         updateToolbar()
+        // A cancelled load (new tap while loading) is not an error state.
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        guard let pending = pendingEntryLoad[ObjectIdentifier(webView)] else { return }
+        pendingEntryLoad[ObjectIdentifier(webView)] = nil
+        if entryMode == .auto && !pending.triedOther {
+            failOver(webView, from: pending)
+        } else if webView === self.webView {
+            showToast("\(entryName(pending.host))打不开，点下方入口切换")
+        }
     }
 
     // ALL navigations load in the SAME tab, including target=_blank /
@@ -407,8 +581,15 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         }
         if navigationAction.targetFrame == nil {
             decisionHandler(.cancel)
-            webView.load(URLRequest(url: url))
+            if isEntryHost(url.host) && (url.path.isEmpty || url.path == "/") {
+                loadEntryHome(in: webView, url: url)
+            } else {
+                webView.load(URLRequest(url: url))
+            }
             return
+        }
+        if isEntryHost(url.host) && (url.path.isEmpty || url.path == "/") {
+            armEntryWatchdog(webView, url: url)
         }
         decisionHandler(.allow)
     }

@@ -29,6 +29,21 @@ struct Tasks: Decodable {
     let tasks: [Task]; let updated_at: Double?
 }
 
+struct SouStats: Decodable {
+    struct Bucket: Decodable {
+        let total: Int; let search: Int; let proxy: Int; let sign: Int; let other: Int
+        let ok: Int; let c4xx: Int; let c5xx: Int; let c499: Int
+        let success_rate: Double?; let search_avg_ms: Int?; let proxy_avg_ms: Int?
+    }
+    struct Entry: Decodable {
+        let url: String; let ok: Bool; let code: Int; let probe_ms: Int
+        let hour: Bucket; let today: Bucket
+    }
+    struct Entries: Decodable { let main: Entry; let backup: Entry; let view: Entry }
+    let updated_at: Double; let hour: Bucket; let today: Bucket
+    let rate_per_min: Double; let series60: [Int]; let entries: Entries
+}
+
 struct Stress: Decodable {
     let ok: Bool; let running: Bool; let elapsed: Int?; let intensity: Int?
     struct Result: Decodable {
@@ -56,6 +71,10 @@ final class Store: ObservableObject {
     @Published var stressBusy = false
     @Published var latencyMs: Int?
     @Published var latencyHistory: [Double] = []
+    @Published var sou: SouStats?
+    @Published var probeMain: (ok: Bool, ms: Int)?
+    @Published var probeBackup: (ok: Bool, ms: Int)?
+    private var lastProbe: Date?
     private var activity: Activity<StatusAttributes>?
 
     func toggleLive() {
@@ -96,7 +115,9 @@ final class Store: ObservableObject {
             async let s: Sys? = Self.get("sys")
             async let si: Sites? = Self.get("sites")
             async let ta: Tasks? = Self.get("tasks")
-            let (tv, sv, siv, tav) = await (t, s, si, ta)
+            async let so: SouStats? = Self.get("sou")
+            let (tv, sv, siv, tav, sov) = await (t, s, si, ta, so)
+            if let sov { sou = sov }
             if let tv { traffic = tv }
             if let sv {
                 sys = sv
@@ -114,6 +135,14 @@ final class Store: ObservableObject {
             if let ms = await Self.measureLatency() {
                 latencyMs = ms
                 latencyHistory = Array((latencyHistory + [Double(ms)]).suffix(40))
+            }
+            if lastProbe == nil || Date().timeIntervalSince(lastProbe!) > 15 {
+                lastProbe = Date()
+                async let pm = Self.probeEntry("https://sou.shiluo.net/")
+                async let pb = Self.probeEntry("https://sou.slsms.top/")
+                let (pmv, pbv) = await (pm, pb)
+                if let pmv { probeMain = pmv }
+                if let pbv { probeBackup = pbv }
             }
             if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
@@ -155,6 +184,22 @@ final class Store: ObservableObject {
         let start = Date()
         guard let _ = try? await URLSession.shared.data(for: req) else { return nil }
         return Int(Date().timeIntervalSince(start) * 1000)
+    }
+    // 手机侧直测 sou 主/备入口（真实用户视角耗时，UA 供后端统计排除）
+    static func probeEntry(_ urlString: String) async -> (ok: Bool, ms: Int)? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 8
+        req.setValue("StatusApp-Probe/1.5", forHTTPHeaderField: "User-Agent")
+        let start = Date()
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return (ok: false, ms: Int(Date().timeIntervalSince(start) * 1000))
+        }
+        return (ok: (200..<400).contains(http.statusCode),
+                ms: Int(Date().timeIntervalSince(start) * 1000))
     }
     static func get<T: Decodable>(_ path: String) async -> T? {
         guard let url = URL(string: "https://status.shiluo.net/api/\(path)") else { return nil }
@@ -325,6 +370,7 @@ struct OverviewView: View {
                     }
                     nodeCard(title: "Nextin 节点", node: store.traffic?.nextin, sub: "Nextin 独立订阅 · status.shiluo.net/nextin", color: pink)
                     quotaCard
+                    souCard
                     sysCard
                     stressCard
                     sitesStrip
@@ -428,6 +474,80 @@ struct OverviewView: View {
                     }
                 }.frame(height: 6)
             }
+        }
+    }
+    var souCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("失落搜索 sou").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+                    Spacer()
+                    if let rate = store.sou?.hour.success_rate {
+                        Text("成功率 \(String(format: "%.1f", rate))%")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(rate >= 95 ? green : (rate >= 85 ? cyan : pink))
+                            .monospacedDigit()
+                    } else {
+                        Text(store.sou == nil ? "请求统计待后端上线" : "近1小时暂无请求")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    }
+                }
+                if let sou = store.sou {
+                    HStack(spacing: 0) {
+                        souStat(value: "\(sou.hour.total)", label: "近1小时请求", color: cyan)
+                        souStat(value: "\(sou.today.total)", label: "今日请求", color: purple)
+                        souStat(value: String(format: "%.1f", sou.rate_per_min), label: "次/分钟", color: pink)
+                    }
+                    Sparkline(values: sou.series60.map(Double.init), color: cyan, height: 44)
+                    HStack(spacing: 14) {
+                        Text("搜索 \(sou.hour.search)").foregroundColor(cyan)
+                        Text("中转 \(sou.hour.proxy)").foregroundColor(purple)
+                        Text("签名 \(sou.hour.sign)").foregroundColor(muted)
+                        Spacer()
+                        Text("4xx \(sou.hour.c4xx) · 5xx \(sou.hour.c5xx) · 断开 \(sou.hour.c499)")
+                            .foregroundColor(sou.hour.c5xx > 0 ? pink : muted)
+                    }.font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    if let ms = sou.hour.search_avg_ms {
+                        Text("搜索平均耗时 \(ms)ms" + (sou.hour.proxy_avg_ms.map { " · 中转平均 \($0)ms" } ?? ""))
+                            .font(.system(size: 13)).foregroundColor(muted).monospacedDigit()
+                    }
+                }
+                VStack(spacing: 10) {
+                    souEntryRow(name: "主入口", host: "sou.shiluo.net",
+                                probe: store.probeMain, entry: store.sou?.entries.main)
+                    souEntryRow(name: "备用入口", host: "sou.slsms.top",
+                                probe: store.probeBackup, entry: store.sou?.entries.backup)
+                    souEntryRow(name: "中转", host: "view.shiluo.net",
+                                probe: nil, entry: store.sou?.entries.view)
+                }
+                Text("入口耗时为手机直测（每15秒）；请求量为服务器日志聚合，每30秒更新，不含搜索词")
+                    .font(.system(size: 12)).foregroundColor(muted)
+            }
+        }
+    }
+    func souStat(value: String, label: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.system(size: 28, weight: .bold)).foregroundColor(.white).monospacedDigit()
+            Text(label).font(.system(size: 13)).foregroundColor(color)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    func souEntryRow(name: String, host: String,
+                     probe: (ok: Bool, ms: Int)?, entry: SouStats.Entry?) -> some View {
+        let ok = probe?.ok ?? entry?.ok
+        let ms = probe?.ms ?? entry?.probe_ms
+        return HStack(spacing: 10) {
+            Dot(ok: ok ?? false)
+            Text(name).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+            Text(host).font(.system(size: 13)).foregroundColor(muted).lineLimit(1)
+            Spacer()
+            if let entry {
+                Text("1h \(entry.hour.total) 次").font(.system(size: 13)).foregroundColor(muted)
+                    .monospacedDigit()
+            }
+            Text(ok == nil ? "探测中…" : (ok! ? "\(ms ?? 0)ms" : "异常"))
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(ok == true ? cyan : (ok == nil ? muted : Color.red))
+                .frame(width: 76, alignment: .trailing).monospacedDigit()
         }
     }
     var sysCard: some View {

@@ -7,7 +7,11 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest-intel, macos-15, macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore app icons
@@ -31,15 +35,15 @@ jobs:
           cd PayloadStatus && zip -r ../StatusApp.ipa Payload && cd ..
       - uses: actions/upload-artifact@v4
         with:
-          name: ipas
+          name: ipas-${{ matrix.os }}
           path: |
             SouSearch.ipa
             StatusApp.ipa
-      - name: Release IPAs
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Build ${{ github.run_number }}
+          tag_name: v1.7.0
+          name: SouSearch v1.7.0
           files: |
             SouSearch.ipa
             StatusApp.ipa

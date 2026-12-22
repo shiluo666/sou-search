@@ -3,7 +3,7 @@ import ActivityKit
 import CryptoKit
 
 // MARK: - Models
-struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node? }
+struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node?; let nextin: Node? }
 struct Sys: Decodable {
     let cpu_pct: Double; let cpu_cores: Int; let load: [Double]
     let mem_used: Double; let mem_total: Double; let disk_used: Double; let disk_total: Double
@@ -73,8 +73,8 @@ final class Store: ObservableObject {
         }
     }
     func currentState() -> StatusAttributes.ContentState {
-        let q = traffic?.qr, su = traffic?.sub
-        let total = (q?.tx ?? 0) + (q?.rx ?? 0) + (su?.tx ?? 0) + (su?.rx ?? 0)
+        let q = traffic?.qr, su = traffic?.sub, nx = traffic?.nextin
+        let total = (q?.tx ?? 0) + (q?.rx ?? 0) + (su?.tx ?? 0) + (su?.rx ?? 0) + (nx?.tx ?? 0) + (nx?.rx ?? 0)
         return .init(rxRate: sys?.net_rx_rate ?? 0, txRate: sys?.net_tx_rate ?? 0,
                      okCount: sites?.sites.filter(\.ok).count ?? 0,
                      totalSites: sites?.sites.count ?? 0, totalGB: total / 1e9,
@@ -315,14 +315,15 @@ struct OverviewView: View {
                         Spacer()
                         Pill(text: store.sites == nil ? "连接中" : (allOK ? "全部正常" : "有异常"), ok: allOK)
                     }
-                    trafficCard
                     latencyCard
+                    trafficCard
                     HStack(alignment: .top, spacing: Layout.spacing) {
                         nodeCard(title: "二维码节点", node: store.traffic?.qr, sub: "Hysteria2 · " + ((store.sys?.services.hysteria ?? false) ? "运行中" : "—"), color: cyan)
                             .frame(maxWidth: .infinity)
                         nodeCard(title: "订阅节点", node: store.traffic?.sub, sub: "Loon + Clash 合并", color: purple)
                             .frame(maxWidth: .infinity)
                     }
+                    nodeCard(title: "Nextin 节点", node: store.traffic?.nextin, sub: "Nextin 独立订阅 · status.shiluo.net/nextin", color: pink)
                     quotaCard
                     sysCard
                     stressCard
@@ -346,8 +347,8 @@ struct OverviewView: View {
         }
     }
     var total: Double {
-        let q = store.traffic?.qr, s = store.traffic?.sub
-        return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0)
+        let q = store.traffic?.qr, s = store.traffic?.sub, nx = store.traffic?.nextin
+        return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0) + (nx?.tx ?? 0) + (nx?.rx ?? 0)
     }
     var trafficCard: some View {
         GlassCard {

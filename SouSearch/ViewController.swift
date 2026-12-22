@@ -1,7 +1,7 @@
 import UIKit
 import WebKit
 
-class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITableViewDataSource, UITableViewDelegate {
+class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
     private let homeURL = URL(string: "https://sou.shiluo.net")!
     private var tabs: [WKWebView] = []
     private var current = 0
@@ -65,6 +65,19 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         NotificationCenter.default.addObserver(
             self, selector: #selector(appWillEnterForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil)
+        // Explicit edge-swipe back/forward. allowsBackForwardNavigationGestures
+        // alone didn't trigger for the user on relay pages (page pan handlers /
+        // horizontal content swallow it), so right-swipe did nothing
+        // (2026-12-22). These recognizers sit on the container view and run
+        // simultaneously with the web view's scroll pan.
+        let backEdge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeBack(_:)))
+        backEdge.edges = .left
+        backEdge.delegate = self
+        view.addGestureRecognizer(backEdge)
+        let fwdEdge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeForward(_:)))
+        fwdEdge.edges = .right
+        fwdEdge.delegate = self
+        view.addGestureRecognizer(fwdEdge)
         addTab(url: homeURL)
     }
 
@@ -185,6 +198,16 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
     }
     @objc private func goForward() {
         if webView.canGoForward { webView.goForward() }
+    }
+    @objc private func edgeBack(_ g: UIScreenEdgePanGestureRecognizer) {
+        if g.state == .recognized { goBack() }
+    }
+    @objc private func edgeForward(_ g: UIScreenEdgePanGestureRecognizer) {
+        if g.state == .recognized { goForward() }
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        return true
     }
     @objc private func goHome() { webView.load(URLRequest(url: homeURL)) }
     @objc private func newTabTapped() { addTab(url: homeURL) }
@@ -369,9 +392,12 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         updateToolbar()
     }
 
-    // target=_blank links open a new tab. A nil targetFrame from JS
-    // (location assignment / form) must load in THIS tab instead of being
-    // cancelled into a new tab that may never appear.
+    // ALL navigations load in the SAME tab, including target=_blank /
+    // window.open. Opening a new tab for those made relay inner links
+    // look dead: the tap was cancelled, a tab was created (or deduped
+    // away within 1.5s) and the visible page never moved; after one
+    // successful jump further taps did nothing (2026-12-22). Extra tabs
+    // are still available manually via the + button.
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url,
@@ -380,13 +406,8 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             return
         }
         if navigationAction.targetFrame == nil {
-            if navigationAction.navigationType == .linkActivated {
-                decisionHandler(.cancel)
-                addTab(url: url)
-            } else {
-                decisionHandler(.cancel)
-                webView.load(URLRequest(url: url))
-            }
+            decisionHandler(.cancel)
+            webView.load(URLRequest(url: url))
             return
         }
         decisionHandler(.allow)
@@ -396,7 +417,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url,
            url.scheme == "http" || url.scheme == "https" {
-            addTab(url: url)
+            webView.load(URLRequest(url: url))
         }
         return nil
     }

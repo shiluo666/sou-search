@@ -54,6 +54,8 @@ final class Store: ObservableObject {
     @Published var stress: Stress?
     @Published var intensity: Double = 100
     @Published var stressBusy = false
+    @Published var latencyMs: Int?
+    @Published var latencyHistory: [Double] = []
     private var activity: Activity<StatusAttributes>?
 
     func toggleLive() {
@@ -77,7 +79,8 @@ final class Store: ObservableObject {
                      okCount: sites?.sites.filter(\.ok).count ?? 0,
                      totalSites: sites?.sites.count ?? 0, totalGB: total / 1e9,
                      cpuPct: sys?.cpu_pct ?? 0,
-                     memPct: (sys?.mem_total ?? 0) > 0 ? (sys!.mem_used / sys!.mem_total * 100) : 0)
+                     memPct: (sys?.mem_total ?? 0) > 0 ? (sys!.mem_used / sys!.mem_total * 100) : 0,
+                     latencyMs: latencyMs ?? 0)
     }
 
     func start() {
@@ -108,6 +111,10 @@ final class Store: ObservableObject {
             }
             if let tav { tasks = tav }
             if tv != nil || sv != nil { lastOK = Date() }
+            if let ms = await Self.measureLatency() {
+                latencyMs = ms
+                latencyHistory = Array((latencyHistory + [Double(ms)]).suffix(40))
+            }
             if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
                 await activity.update(.init(state: currentState(), staleDate: nil))
@@ -141,6 +148,13 @@ final class Store: ObservableObject {
     func applyIntensity() {
         guard stress?.running == true else { return }
         Task { _ = await Self.stressCall("set", intensity: Int(intensity)) }
+    }
+    static func measureLatency() async -> Int? {
+        guard let url = URL(string: "https://status.shiluo.net/api/sys") else { return nil }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 8
+        let start = Date()
+        guard let _ = try? await URLSession.shared.data(for: req) else { return nil }
+        return Int(Date().timeIntervalSince(start) * 1000)
     }
     static func get<T: Decodable>(_ path: String) async -> T? {
         guard let url = URL(string: "https://status.shiluo.net/api/\(path)") else { return nil }
@@ -302,6 +316,7 @@ struct OverviewView: View {
                         Pill(text: store.sites == nil ? "连接中" : (allOK ? "全部正常" : "有异常"), ok: allOK)
                     }
                     trafficCard
+                    latencyCard
                     HStack(alignment: .top, spacing: Layout.spacing) {
                         nodeCard(title: "二维码节点", node: store.traffic?.qr, sub: "Hysteria2 · " + ((store.sys?.services.hysteria ?? false) ? "运行中" : "—"), color: cyan)
                             .frame(maxWidth: .infinity)
@@ -351,6 +366,26 @@ struct OverviewView: View {
                     Sparkline(values: store.rxHistory, color: cyan, height: 64)
                     Sparkline(values: store.txHistory, color: pink, height: 64)
                 }
+            }
+        }
+    }
+    var latencyCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("手机到 VPS 延迟").font(.system(size: 15)).foregroundColor(muted)
+                    Spacer()
+                    if let ms = store.latencyMs {
+                        Text("\(ms) ms").font(.system(size: 30, weight: .bold))
+                            .foregroundColor(ms < 150 ? green : (ms < 300 ? cyan : pink))
+                            .monospacedDigit()
+                    } else {
+                        Text("测速中…").font(.system(size: 17, weight: .semibold)).foregroundColor(muted)
+                    }
+                }
+                Sparkline(values: store.latencyHistory, color: green, height: 36)
+                Text("每1秒请求 status 接口测往返耗时，含 Cloudflare 转发")
+                    .font(.system(size: 12)).foregroundColor(muted)
             }
         }
     }

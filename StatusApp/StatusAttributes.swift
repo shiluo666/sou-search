@@ -10,6 +10,7 @@ struct StatusAttributes: ActivityAttributes {
         var totalGB: Double
         var cpuPct: Double
         var memPct: Double
+        var latencyMs: Int
     }
     var title: String
 }

@@ -203,7 +203,7 @@ struct StatusLiveActivity: Widget {
                             }
                         }.frame(height: 5)
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text("CPU \(Int(context.state.cpuPct.rounded()))% · 内存 \(Int(context.state.memPct.rounded()))%")
+                            Text("CPU \(Int(context.state.cpuPct.rounded()))% · 内存 \(Int(context.state.memPct.rounded()))% · 延迟 \(context.state.latencyMs)ms")
                                 .font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
                                 .monospacedDigit().lineLimit(1)
                             Spacer(minLength: 12)

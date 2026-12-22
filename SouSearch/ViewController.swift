@@ -106,6 +106,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         overview.backgroundColor = .systemBackground
         overview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let title = UILabel()
+        title.tag = 100
         title.text = "标签页 (\(tabs.count))"
         title.font = .boldSystemFont(ofSize: 18)
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -113,12 +114,18 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         close.setTitle("完成", for: .normal)
         close.addTarget(self, action: #selector(hideTabs), for: .touchUpInside)
         close.translatesAutoresizingMaskIntoConstraints = false
+        let closeAll = UIButton(type: .system)
+        closeAll.setTitle("全部关闭", for: .normal)
+        closeAll.setTitleColor(.systemRed, for: .normal)
+        closeAll.addTarget(self, action: #selector(closeAllTabs), for: .touchUpInside)
+        closeAll.translatesAutoresizingMaskIntoConstraints = false
         tableView = UITableView()
         tableView.dataSource = self
         tableView.delegate = self
         tableView.translatesAutoresizingMaskIntoConstraints = false
         overview.addSubview(title)
         overview.addSubview(close)
+        overview.addSubview(closeAll)
         overview.addSubview(tableView)
         view.addSubview(overview)
         NSLayoutConstraint.activate([
@@ -126,6 +133,8 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             title.leadingAnchor.constraint(equalTo: overview.leadingAnchor, constant: 16),
             close.topAnchor.constraint(equalTo: overview.safeAreaLayoutGuide.topAnchor, constant: 8),
             close.trailingAnchor.constraint(equalTo: overview.trailingAnchor, constant: -16),
+            closeAll.topAnchor.constraint(equalTo: overview.safeAreaLayoutGuide.topAnchor, constant: 8),
+            closeAll.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -16),
             tableView.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12),
             tableView.leadingAnchor.constraint(equalTo: overview.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: overview.trailingAnchor),
@@ -143,14 +152,16 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         cell.textLabel?.text = (wv.title?.isEmpty == false ? wv.title : "搜索")
         cell.detailTextLabel?.text = wv.url?.absoluteString ?? "https://sou.shiluo.net"
         cell.detailTextLabel?.textColor = .secondaryLabel
-        if indexPath.row == current { cell.accessoryType = .checkmark }
+        if indexPath.row == current {
+            cell.textLabel?.text = "● " + (cell.textLabel?.text ?? "搜索")
+        }
         let del = UIButton(type: .system)
         del.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        del.tintColor = .systemGray
+        del.tintColor = .systemRed
         del.tag = indexPath.row
         del.addTarget(self, action: #selector(closeTab(_:)), for: .touchUpInside)
-        del.frame = CGRect(x: 0, y: 0, width: 36, height: 36)
-        cell.accessoryView = indexPath.row == current ? nil : del
+        del.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        cell.accessoryView = del
         return cell
     }
 
@@ -160,20 +171,71 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         showCurrent()
     }
 
-    @objc private func closeTab(_ sender: UIButton) {
-        let i = sender.tag
-        guard tabs.count > 1, i < tabs.count else { return }
+    @objc private func closeTab(_ sender: UIButton) { removeTab(at: sender.tag) }
+
+    private func removeTab(at i: Int) {
+        guard i >= 0, i < tabs.count else { return }
         tabs[i].stopLoading()
+        tabs[i].navigationDelegate = nil
+        tabs[i].uiDelegate = nil
         tabs.remove(at: i)
-        if current >= tabs.count { current = tabs.count - 1 }
-        tableView.reloadData()
+        if tabs.isEmpty {
+            // Deleting the last tab resets to a fresh home tab.
+            let wv = makeWebView()
+            tabs.append(wv)
+            current = 0
+            wv.load(URLRequest(url: homeURL))
+        } else if i < current {
+            current -= 1
+        } else if current >= tabs.count {
+            current = tabs.count - 1
+        }
+        showCurrent()
+        tableView?.reloadData()
         updateToolbar()
+        refreshOverviewTitle()
+    }
+
+    // Swipe-to-delete in the tab list.
+    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
+                   forRowAt indexPath: IndexPath) {
+        if editingStyle == .delete { removeTab(at: indexPath.row) }
+    }
+
+    @objc private func closeAllTabs() {
+        tabs.forEach { $0.stopLoading(); $0.navigationDelegate = nil; $0.uiDelegate = nil }
+        tabs.removeAll()
+        let wv = makeWebView()
+        tabs.append(wv)
+        current = 0
+        wv.load(URLRequest(url: homeURL))
+        showCurrent()
+        tableView?.reloadData()
+        updateToolbar()
+        refreshOverviewTitle()
+    }
+
+    private func refreshOverviewTitle() {
+        (overview?.viewWithTag(100) as? UILabel)?.text = "标签页 (\(tabs.count))"
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { updateToolbar() }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { updateToolbar() }
 
-    // target=_blank opens a new tab
+    // target=_blank links open a new tab (decidePolicy is the reliable path;
+    // createWebViewWith below is a fallback).
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.targetFrame == nil,
+           let url = navigationAction.request.url,
+           url.scheme == "http" || url.scheme == "https" {
+            decisionHandler(.cancel)
+            addTab(url: url)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {

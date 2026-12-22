@@ -7,11 +7,18 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
     private var current = 0
     private var container: UIView!
     private var toolbar: UIToolbar!
+    private var progressBar: UIProgressView!
     private var tabsButton: UIBarButtonItem!
     private var backButton: UIBarButtonItem!
     private var forwardButton: UIBarButtonItem!
     private var overview: UIView!
     private var tableView: UITableView!
+    // Last known URL per tab, so a terminated web-content process can be
+    // reloaded to where the user was instead of a dead white page.
+    private var lastURLs: [ObjectIdentifier: URL] = [:]
+    private var terminated: Set<ObjectIdentifier> = []
+    private var observations: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
+    private var lastNewTab: (url: URL, at: Date)?
 
     private var webView: WKWebView { tabs[current] }
 
@@ -33,6 +40,15 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
         toolbar.items = [backButton, flex, forwardButton, flex, home, flex, tabsButton, flex, add]
 
+        // Loading progress: taps (history, result, relay links) get instant
+        // feedback instead of a frozen-looking page for 1-3s.
+        progressBar = UIProgressView(progressViewStyle: .bar)
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.progressTintColor = .systemBlue
+        progressBar.trackTintColor = .clear
+        progressBar.alpha = 0
+        view.addSubview(progressBar)
+
         NSLayoutConstraint.activate([
             container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -40,8 +56,15 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             container.bottomAnchor.constraint(equalTo: toolbar.topAnchor),
             toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            toolbar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+            toolbar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            progressBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            progressBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            progressBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            progressBar.heightAnchor.constraint(equalToConstant: 2.5)
         ])
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
         addTab(url: homeURL)
     }
 
@@ -49,6 +72,10 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        // One shared process pool / data store for all tabs: less memory,
+        // fewer content-process kills after backgrounding.
+        config.processPool = WKProcessPool.shared
+        config.websiteDataStore = .default()
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.isOpaque = false
         wv.backgroundColor = .white
@@ -56,23 +83,71 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.allowsBackForwardNavigationGestures = true
+        wv.allowsLinkPreview = false
         wv.translatesAutoresizingMaskIntoConstraints = false
         let refresh = UIRefreshControl()
         refresh.addTarget(self, action: #selector(reload), for: .valueChanged)
         wv.scrollView.refreshControl = refresh
+        observe(wv)
         return wv
     }
 
+    // KVO keeps back/forward enabled-state and the progress bar truthful at
+    // all times. Previously they only updated on didCommit/didFinish, so
+    // after JS/history navigations the buttons stayed greyed-out and looked
+    // dead (2026-12-22).
+    private func observe(_ wv: WKWebView) {
+        let id = ObjectIdentifier(wv)
+        var obs: [NSKeyValueObservation] = []
+        obs.append(wv.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+            self?.updateToolbar()
+        })
+        obs.append(wv.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
+            self?.updateToolbar()
+        })
+        obs.append(wv.observe(\.url, options: [.new]) { [weak self] w, _ in
+            if let u = w.url { self?.lastURLs[ObjectIdentifier(w)] = u }
+            self?.updateToolbar()
+        })
+        obs.append(wv.observe(\.estimatedProgress, options: [.new]) { [weak self] w, _ in
+            guard let self = self, w === self.webView else { return }
+            let p = Float(w.estimatedProgress)
+            self.progressBar.alpha = (p > 0.01 && p < 0.99) ? 1 : 0
+            self.progressBar.setProgress(max(p, 0.08), animated: true)
+        })
+        obs.append(wv.observe(\.isLoading, options: [.new]) { [weak self] w, _ in
+            guard let self = self, w === self.webView else { return }
+            if !w.isLoading {
+                UIView.animate(withDuration: 0.25) { self.progressBar.alpha = 0 }
+                w.scrollView.refreshControl?.endRefreshing()
+            }
+            self.updateToolbar()
+        })
+        observations[id] = obs
+    }
+
     private func addTab(url: URL) {
+        // decidePolicy and createWebViewWith can both fire for one
+        // target=_blank tap; don't open the same tab twice.
+        if let last = lastNewTab, last.url == url, Date().timeIntervalSince(last.at) < 1.5 {
+            return
+        }
+        lastNewTab = (url, Date())
         let wv = makeWebView()
         tabs.append(wv)
         current = tabs.count - 1
+        lastURLs[ObjectIdentifier(wv)] = url
         showCurrent()
         wv.load(URLRequest(url: url))
     }
 
     private func showCurrent() {
         container.subviews.forEach { $0.removeFromSuperview() }
+        // Stop hidden tabs loading heavy relay pages in the background;
+        // they were competing for connections/memory and freezing the app.
+        for (i, w) in tabs.enumerated() where i != current && w.isLoading {
+            w.stopLoading()
+        }
         let wv = webView
         container.addSubview(wv)
         NSLayoutConstraint.activate([
@@ -82,24 +157,74 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
             wv.trailingAnchor.constraint(equalTo: container.trailingAnchor)
         ])
         updateToolbar()
+        reviveIfNeeded(wv)
     }
 
     private func updateToolbar() {
+        guard !tabs.isEmpty, tabsButton != nil else { return }
         tabsButton.title = "\(tabs.count)"
-        backButton.isEnabled = webView.canGoBack
+        // Always tappable: goBack falls back to home when there is no
+        // history, so the button never looks/feels dead.
+        backButton.isEnabled = true
         forwardButton.isEnabled = webView.canGoForward
+        backButton.tintColor = webView.canGoBack ? nil : .secondaryLabel
     }
 
     @objc private func reload() {
         webView.reload()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            self.webView.scrollView.refreshControl?.endRefreshing()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.webView.scrollView.refreshControl?.endRefreshing()
         }
     }
-    @objc private func goBack() { webView.goBack() }
-    @objc private func goForward() { webView.goForward() }
+    @objc private func goBack() {
+        if webView.canGoBack {
+            webView.goBack()
+        } else {
+            webView.load(URLRequest(url: homeURL))
+        }
+    }
+    @objc private func goForward() {
+        if webView.canGoForward { webView.goForward() }
+    }
     @objc private func goHome() { webView.load(URLRequest(url: homeURL)) }
     @objc private func newTabTapped() { addTab(url: homeURL) }
+
+    // MARK: - Background freeze recovery
+    // Heavy relay pages get their web-content process killed while the app
+    // is backgrounded; returning showed a frozen page where nothing
+    // responded (2026-12-22). Reload the tab to its last URL.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        terminated.insert(ObjectIdentifier(webView))
+        if webView === self.webView { reviveIfNeeded(webView) }
+    }
+
+    @objc private func appWillEnterForeground() {
+        guard !tabs.isEmpty else { return }
+        let wv = webView
+        if terminated.contains(ObjectIdentifier(wv)) || wv.url == nil {
+            reviveIfNeeded(wv, force: true)
+            return
+        }
+        // Ping the page; a dead process never answers. Only reload when
+        // the ping actually fails, so normal returns keep page state.
+        var answered = false
+        wv.evaluateJavaScript("1") { _, error in
+            answered = (error == nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, !answered, wv === self.webView else { return }
+            self.reviveIfNeeded(wv, force: true)
+        }
+    }
+
+    private func reviveIfNeeded(_ wv: WKWebView, force: Bool = false) {
+        let id = ObjectIdentifier(wv)
+        guard force || terminated.contains(id) || wv.url == nil else { return }
+        terminated.remove(id)
+        let target = lastURLs[id] ?? wv.url ?? homeURL
+        wv.stopLoading()
+        wv.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
 
     @objc private func showTabs() {
         overview = UIView(frame: view.bounds)
@@ -150,7 +275,7 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         let wv = tabs[indexPath.row]
         cell.textLabel?.text = (wv.title?.isEmpty == false ? wv.title : "搜索")
-        cell.detailTextLabel?.text = wv.url?.absoluteString ?? "https://sou.shiluo.net"
+        cell.detailTextLabel?.text = (wv.url ?? lastURLs[ObjectIdentifier(wv)])?.absoluteString ?? "https://sou.shiluo.net"
         cell.detailTextLabel?.textColor = .secondaryLabel
         if indexPath.row == current {
             cell.textLabel?.text = "● " + (cell.textLabel?.text ?? "搜索")
@@ -173,17 +298,28 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
 
     @objc private func closeTab(_ sender: UIButton) { removeTab(at: sender.tag) }
 
+    private func teardown(_ wv: WKWebView) {
+        let id = ObjectIdentifier(wv)
+        observations[id]?.forEach { $0.invalidate() }
+        observations[id] = nil
+        lastURLs[id] = nil
+        terminated.remove(id)
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.uiDelegate = nil
+        wv.removeFromSuperview()
+    }
+
     private func removeTab(at i: Int) {
         guard i >= 0, i < tabs.count else { return }
-        tabs[i].stopLoading()
-        tabs[i].navigationDelegate = nil
-        tabs[i].uiDelegate = nil
+        teardown(tabs[i])
         tabs.remove(at: i)
         if tabs.isEmpty {
             // Deleting the last tab resets to a fresh home tab.
             let wv = makeWebView()
             tabs.append(wv)
             current = 0
+            lastURLs[ObjectIdentifier(wv)] = homeURL
             wv.load(URLRequest(url: homeURL))
         } else if i < current {
             current -= 1
@@ -203,11 +339,12 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
     }
 
     @objc private func closeAllTabs() {
-        tabs.forEach { $0.stopLoading(); $0.navigationDelegate = nil; $0.uiDelegate = nil }
+        tabs.forEach { teardown($0) }
         tabs.removeAll()
         let wv = makeWebView()
         tabs.append(wv)
         current = 0
+        lastURLs[ObjectIdentifier(wv)] = homeURL
         wv.load(URLRequest(url: homeURL))
         showCurrent()
         tableView?.reloadData()
@@ -220,17 +357,36 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { updateToolbar() }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { updateToolbar() }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        terminated.remove(ObjectIdentifier(webView))
+        updateToolbar()
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        updateToolbar()
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // A cancelled load (new tap while loading) is not an error state.
+        updateToolbar()
+    }
 
-    // target=_blank links open a new tab (decidePolicy is the reliable path;
-    // createWebViewWith below is a fallback).
+    // target=_blank links open a new tab. A nil targetFrame from JS
+    // (location assignment / form) must load in THIS tab instead of being
+    // cancelled into a new tab that may never appear.
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.targetFrame == nil,
-           let url = navigationAction.request.url,
-           url.scheme == "http" || url.scheme == "https" {
-            decisionHandler(.cancel)
-            addTab(url: url)
+        guard let url = navigationAction.request.url,
+              url.scheme == "http" || url.scheme == "https" else {
+            decisionHandler(.allow)
+            return
+        }
+        if navigationAction.targetFrame == nil {
+            if navigationAction.navigationType == .linkActivated {
+                decisionHandler(.cancel)
+                addTab(url: url)
+            } else {
+                decisionHandler(.cancel)
+                webView.load(URLRequest(url: url))
+            }
             return
         }
         decisionHandler(.allow)
@@ -238,9 +394,14 @@ class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UITa
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url {
+        if let url = navigationAction.request.url,
+           url.scheme == "http" || url.scheme == "https" {
             addTab(url: url)
         }
         return nil
     }
+}
+
+extension WKProcessPool {
+    static let shared = WKProcessPool()
 }

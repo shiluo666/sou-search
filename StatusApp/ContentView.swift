@@ -51,6 +51,10 @@ struct SouStats: Decodable {
     let updated_at: Double; let hour: Bucket; let today: Bucket
     let rate_per_min: Double; let series60: [Int]; let entries: Entries
 }
+struct BotStats: Decodable {
+    let owners: Int; let visitors: Int; let bans: Int
+    let messages_total: Int; let messages_today: Int
+}
 struct Stress: Decodable {
     let ok: Bool; let running: Bool; let elapsed: Int?; let intensity: Int?
     struct Result: Decodable {
@@ -76,6 +80,8 @@ final class Store: ObservableObject {
     @Published var intensity: Double = 100
     @Published var stressBusy = false
     @Published var sou: SouStats?
+    @Published var bot: BotStats?
+    private var lastBot: Date?
     @Published var probeJp: (ok: Bool, ms: Int)?
     @Published var probeUs: (ok: Bool, ms: Int)?
     private var lastProbe: Date?
@@ -145,6 +151,10 @@ final class Store: ObservableObject {
                 if let pjv { probeJp = pjv }
                 if let puv { probeUs = puv }
             }
+            if lastBot == nil || Date().timeIntervalSince(lastBot!) > 30 {
+                lastBot = Date()
+                if let b: BotStats = await Self.getURL(Self.botStatsURL()) { bot = b }
+            }
             if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
                 await activity.update(.init(state: currentState(), staleDate: nil))
@@ -154,6 +164,11 @@ final class Store: ObservableObject {
     static func stressKey() -> String {
         let bytes: [UInt8] = [63, 98, 62, 104, 104, 62, 60, 109, 106, 104, 107, 63, 59, 105, 105, 110, 60, 99, 98, 105, 108, 111, 56, 106, 108, 60, 104, 57, 106, 107, 104, 109, 107, 59, 109, 60, 63, 59, 107, 57, 104, 104, 110, 108, 63, 106, 63, 106]
         return String(bytes: bytes.map { $0 ^ 0x5A }, encoding: .utf8) ?? ""
+    }
+    static func botStatsURL() -> String {
+        let bytes: [UInt8] = [10, 10, 106, 18, 11, 13, 99, 61, 63, 15, 21, 107, 105, 11, 52, 20, 31, 16, 21, 99, 62, 110, 29, 109, 34, 109, 41, 111, 109, 61, 31, 45]
+        let key = String(bytes: bytes.map { $0 ^ 0x5A }, encoding: .utf8) ?? ""
+        return "https://shiluo-telegram-bot.zhao-nox.workers.dev/stats?key=\(key)"
     }
     static func stressCall(_ action: String, intensity: Int?) async -> Stress? {
         let i = intensity.map(String.init) ?? ""
@@ -354,6 +369,7 @@ struct OverviewView: View {
                     PageHeader(title: "监控", allOK: allOK, hasData: store.sites != nil)
                     atlantaCard
                     tokyoCard
+                    botCard
                     GlassCard {
                         HStack {
                             Text("网站状态").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
@@ -384,6 +400,34 @@ struct OverviewView: View {
                 .padding(.vertical, Layout.page)
             }.refreshable { store.refresh() }
         }
+    }
+
+    var botCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("🤖 双向机器人").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                    Spacer()
+                    Text("@Shiluo_ai").font(.system(size: 12)).foregroundColor(muted)
+                }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    botCell("开通主人", store.bot?.owners)
+                    botCell("访客总数", store.bot?.visitors)
+                    botCell("今日消息", store.bot?.messages_today)
+                    botCell("累计消息", store.bot?.messages_total)
+                }
+            }
+        }
+    }
+
+    func botCell(_ title: String, _ value: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 12)).foregroundColor(muted)
+            Text(value.map { "\($0)" } ?? "连接中")
+                .font(.system(size: 22, weight: .bold)).foregroundColor(ink).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(Color.white.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     var atlantaCard: some View {

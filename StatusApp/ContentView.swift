@@ -84,6 +84,8 @@ final class Store: ObservableObject {
     private var lastBot: Date?
     @Published var probeJp: (ok: Bool, ms: Int)?
     @Published var probeUs: (ok: Bool, ms: Int)?
+    // 流量大屏实时速率曲线：双机上下行合计，每秒采样，保留近 60 秒
+    @Published var rateHistory: [Double] = []
     private var lastProbe: Date?
     private var activity: Activity<StatusAttributes>?
 
@@ -142,6 +144,11 @@ final class Store: ObservableObject {
                 }
             }
             if let tav { tasks = tav }
+            if sys != nil || jp != nil {
+                let rate = (sys?.net_rx_rate ?? 0) + (sys?.net_tx_rate ?? 0)
+                    + (jp?.net_rx_rate ?? 0) + (jp?.net_tx_rate ?? 0)
+                rateHistory = Array((rateHistory + [rate]).suffix(60))
+            }
             if tv != nil || sv != nil { lastOK = Date() }
             if lastProbe == nil || Date().timeIntervalSince(lastProbe!) > 15 {
                 lastProbe = Date()
@@ -362,6 +369,7 @@ struct OverviewView: View {
             && (store.jp?.relay_ok ?? false)
     }
     var body: some View {
+        NavigationStack {
         ZStack {
             Background()
             ScrollView {
@@ -369,6 +377,7 @@ struct OverviewView: View {
                     PageHeader(title: "监控", allOK: allOK, hasData: store.sites != nil)
                     atlantaCard
                     tokyoCard
+                    trafficEntry
                     botCard
                     GlassCard {
                         HStack {
@@ -400,6 +409,36 @@ struct OverviewView: View {
                 .padding(.vertical, Layout.page)
             }.refreshable { store.refresh() }
         }
+        .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    // 二级菜单入口：点进流量大屏
+    var trafficEntry: some View {
+        NavigationLink {
+            TrafficDashboardView(store: store)
+        } label: {
+            GlassCard {
+                HStack(spacing: 12) {
+                    Text("🌐").font(.system(size: 24))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("流量大屏").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Text("双机流量 · 实时速率 · 流量排行")
+                            .font(.system(size: 12)).foregroundColor(muted)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("↓ \(fmt((store.sys?.net_rx_rate ?? 0) + (store.jp?.net_rx_rate ?? 0)))/s")
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                            .monospacedDigit()
+                        Text("↑ \(fmt((store.sys?.net_tx_rate ?? 0) + (store.jp?.net_tx_rate ?? 0)))/s")
+                            .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(muted)
+                }
+            }
+        }.buttonStyle(.plain)
     }
 
     var botCard: some View {
@@ -484,6 +523,160 @@ struct OverviewView: View {
                         Text("内存 \(pctText(jp.mem_used, jp.mem_total))")
                         Text("磁盘 \(pctText(jp.disk_used, jp.disk_total))")
                     }.font(.system(size: 12)).foregroundColor(ink).monospacedDigit()
+                }
+            }
+        }
+    }
+}
+
+// MARK: 流量大屏（总览二级页，液态玻璃浅色背景与全 App 一致）
+struct TrafficDashboardView: View {
+    @ObservedObject var store: Store
+
+    var downRate: Double { (store.sys?.net_rx_rate ?? 0) + (store.jp?.net_rx_rate ?? 0) }
+    var upRate: Double { (store.sys?.net_tx_rate ?? 0) + (store.jp?.net_tx_rate ?? 0) }
+
+    struct RankRow: Identifiable {
+        var id: String { name }
+        let name: String; let bytes: Double; let color: Color
+    }
+    var ranking: [RankRow] {
+        [
+            RankRow(name: "二维码节点",
+                    bytes: (store.traffic?.qr?.tx ?? 0) + (store.traffic?.qr?.rx ?? 0), color: blue),
+            RankRow(name: "订阅节点",
+                    bytes: (store.traffic?.sub?.tx ?? 0) + (store.traffic?.sub?.rx ?? 0), color: purple),
+            RankRow(name: "Nextin",
+                    bytes: (store.traffic?.nextin?.tx ?? 0) + (store.traffic?.nextin?.rx ?? 0), color: green),
+            RankRow(name: "日本中继流量", bytes: store.jp?.month_used_bytes ?? 0, color: Color.orange),
+        ].sorted { $0.bytes > $1.bytes }
+    }
+
+    var body: some View {
+        ZStack {
+            Background()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Layout.spacing) {
+                    atlantaTraffic
+                    tokyoTraffic
+                    rateCard
+                    todayCard
+                    rankingCard
+                    Text("实时更新 · 每1秒").font(.system(size: 13)).foregroundColor(muted)
+                        .frame(maxWidth: .infinity)
+                }.padding(.horizontal, Layout.page)
+                .padding(.vertical, Layout.page)
+            }.refreshable { store.refresh() }
+        }
+        .navigationTitle("流量大屏")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+    }
+
+    var atlantaTraffic: some View {
+        let quota: Double = 5e12
+        let used = store.nodeTotal
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("🇺🇸 亚特兰大 · 本月流量").font(.system(size: 14)).foregroundColor(muted)
+                Text(store.traffic == nil ? "连接中" : fmt(used))
+                    .font(.system(size: 34, weight: .bold)).foregroundColor(ink).monospacedDigit()
+                QuotaBar(used: used, quota: quota, color: blue)
+                Text("总量 5 TB · 剩余 \(store.traffic == nil ? "连接中" : fmt(max(0, quota - used)))")
+                    .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
+            }
+        }
+    }
+
+    var tokyoTraffic: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("🇯🇵 东京 · 本月流量").font(.system(size: 14)).foregroundColor(muted)
+                Text(store.jp.map { fmt($0.month_used_bytes) } ?? "连接中")
+                    .font(.system(size: 34, weight: .bold)).foregroundColor(ink).monospacedDigit()
+                if let jp = store.jp {
+                    QuotaBar(used: jp.month_used_bytes, quota: jp.quota_bytes, color: purple)
+                    Text("总量 512 GB · 剩余 \(fmt(max(0, jp.quota_bytes - jp.month_used_bytes)))")
+                        .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
+                }
+            }
+        }
+    }
+
+    var rateCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("⚡ 实时速率").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                    Spacer()
+                    Text("双机合计").font(.system(size: 12)).foregroundColor(muted)
+                }
+                HStack(spacing: 10) {
+                    rateCell("↓ 下载", downRate, blue)
+                    rateCell("↑ 上传", upRate, purple)
+                }
+                if store.rateHistory.count > 1 {
+                    Sparkline(values: store.rateHistory, color: blue, height: 90)
+                    Text("近 60 秒速率曲线").font(.system(size: 11)).foregroundColor(muted)
+                } else {
+                    Text("速率采样中…").font(.system(size: 13)).foregroundColor(muted)
+                }
+                Divider()
+                rateRow("🇺🇸 亚特兰大", store.sys?.net_rx_rate, store.sys?.net_tx_rate)
+                rateRow("🇯🇵 东京", store.jp?.net_rx_rate, store.jp?.net_tx_rate)
+            }
+        }
+    }
+
+    func rateCell(_ title: String, _ rate: Double, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 12)).foregroundColor(muted)
+            Text("\(fmt(rate))/s").font(.system(size: 24, weight: .bold))
+                .foregroundColor(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(Color.white.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    func rateRow(_ title: String, _ down: Double?, _ up: Double?) -> some View {
+        HStack {
+            Text(title).font(.system(size: 14)).foregroundColor(ink)
+            Spacer()
+            Text(down == nil && up == nil ? "连接中" : "↓ \(fmt(down ?? 0))/s　↑ \(fmt(up ?? 0))/s")
+                .font(.system(size: 13)).foregroundColor(muted).monospacedDigit()
+        }
+    }
+
+    var todayCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("👀 今日请求 · 搜索引擎").font(.system(size: 14)).foregroundColor(muted)
+                Text(store.sou.map { "\($0.today.total)" } ?? "连接中")
+                    .font(.system(size: 34, weight: .bold)).foregroundColor(ink).monospacedDigit()
+                if let sou = store.sou {
+                    Text("搜索 \(sou.today.search) · 中转 \(sou.today.proxy) · 签名 \(sou.today.sign)")
+                        .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
+                }
+            }
+        }
+    }
+
+    var rankingCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("流量排行").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                let maxBytes = max(ranking.first?.bytes ?? 0, 1)
+                ForEach(ranking) { row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(row.name).font(.system(size: 14)).foregroundColor(ink)
+                            Spacer()
+                            Text(store.traffic == nil && store.jp == nil ? "连接中" : fmt(row.bytes))
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                                .monospacedDigit()
+                        }
+                        QuotaBar(used: row.bytes, quota: maxBytes, color: row.color)
+                    }
                 }
             }
         }

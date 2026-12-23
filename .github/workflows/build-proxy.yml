@@ -1,0 +1,53 @@
+name: Build ProxyTest IPA
+on:
+  push:
+    branches: [proxy-test]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore app icon
+        run: |
+          base64 -D -i proxy-icons/icon-1024.png.b64 -o ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          sips -z 180 180 ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-180.png
+          sips -z 120 120 ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-120.png
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project ProxyTest.xcodeproj -scheme ProxyTest -configuration Release -sdk iphoneos -derivedDataPath build-proxy CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          ls -R build-proxy/Build/Products/Release-iphoneos/ProxyTest.app/PlugIns
+      - name: Embed entitlements via ad-hoc signing
+        run: |
+          APP=build-proxy/Build/Products/Release-iphoneos/ProxyTest.app
+          cp ProxyTest/ProxyTest.entitlements "$APP/ProxyTest.entitlements"
+          cp ProxyTunnel/ProxyTunnel.entitlements "$APP/PlugIns/ProxyTunnel.appex/ProxyTunnel.entitlements"
+          codesign --force --sign - --timestamp=none --entitlements ProxyTunnel/ProxyTunnel.entitlements "$APP/PlugIns/ProxyTunnel.appex"
+          codesign --force --sign - --timestamp=none --entitlements ProxyTest/ProxyTest.entitlements "$APP"
+          echo "=== app entitlements ==="
+          codesign -d --entitlements :- "$APP"
+          echo "=== appex entitlements ==="
+          codesign -d --entitlements :- "$APP/PlugIns/ProxyTunnel.appex"
+      - name: Package IPA
+        run: |
+          mkdir -p PayloadProxy/Payload
+          cp -R build-proxy/Build/Products/Release-iphoneos/ProxyTest.app PayloadProxy/Payload/
+          cd PayloadProxy && zip -r ../ProxyTest.ipa Payload && cd ..
+          ls -lh ProxyTest.ipa
+          unzip -l ProxyTest.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProxyTest-ipa-${{ matrix.os }}
+          path: ProxyTest.ipa
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: proxy-test-v1
+          name: ProxyTest v1.0 (VPN entitlement test)
+          files: ProxyTest.ipa

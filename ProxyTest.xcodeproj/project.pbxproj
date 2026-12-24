@@ -13,6 +13,8 @@
 		DD0000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000014 /* Assets.xcassets */; };
 		EE0000000000000000000001 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000011 /* PacketTunnelProvider.swift */; };
 		EE0000000000000000000003 /* Libbox in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000000000000000000004 /* Libbox */; };
+		EE0000000000000000000006 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000017 /* UIKit.framework */; };
+		EE0000000000000000000007 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000018 /* libresolv.tbd */; };
 		EE0000000000000000000002 /* ProxyTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000010 /* ProxyTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -28,6 +30,8 @@
 		EE0000000000000000000011 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
 		EE0000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		EE0000000000000000000016 /* ProxyTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ProxyTunnel.entitlements; sourceTree = "<group>"; };
+		EE0000000000000000000017 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		EE0000000000000000000018 /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -43,6 +47,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				EE0000000000000000000003 /* Libbox in Frameworks */,
+				EE0000000000000000000006 /* UIKit.framework in Frameworks */,
+				EE0000000000000000000007 /* libresolv.tbd in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

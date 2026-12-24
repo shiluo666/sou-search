@@ -209,6 +209,11 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
         semaphore.wait()
         if let settingsError { throw settingsError }
 
+        let tunFd = LibboxGetTunnelFileDescriptor()
+        if tunFd >= 0 {
+            ret0_?.pointee = tunFd
+            return
+        }
         if let fd = tunnel.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, fd >= 0 {
             ret0_?.pointee = fd
             return

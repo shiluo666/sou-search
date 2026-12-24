@@ -1,66 +1,211 @@
 import SwiftUI
 import NetworkExtension
+import UIKit
 
-final class VPNTester: ObservableObject {
-    @Published var statusText = "未知"
-    @Published var log = "点下面按钮开始测试。\n能弹出系统 VPN 添加确认、保存成功 = 证书带 packet-tunnel 权限。"
+// MARK: - 数据模型
+
+struct NodeItem: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var proto: String
+    var address: String
+    var raw: String
+    var recognized: Bool
+}
+
+final class Store: ObservableObject {
+    @Published var nodes: [NodeItem] = []
+    @Published var selectedID: String = ""
+    @Published var subscriptions: [String] = []
+    @Published var mode: String = "rule" // global / rule / direct
+
+    private let d = UserDefaults.standard
+
+    init() {
+        if let data = d.data(forKey: "nodes.v1"),
+           let list = try? JSONDecoder().decode([NodeItem].self, from: data) {
+            nodes = list
+        }
+        if !d.bool(forKey: "seeded.v1") {
+            if nodes.isEmpty { nodes = Store.examples }
+            d.set(true, forKey: "seeded.v1")
+            saveNodes()
+        }
+        selectedID = d.string(forKey: "selectedID") ?? (nodes.first?.id ?? "")
+        subscriptions = d.stringArray(forKey: "subscriptions") ?? []
+        mode = d.string(forKey: "mode") ?? "rule"
+    }
+
+    static var examples: [NodeItem] {
+        [
+            NodeItem(id: "ex-jp-hy2", name: "日本 · 东京", proto: "Hysteria2",
+                     address: "jp.shiluo.net:443", raw: "", recognized: true),
+            NodeItem(id: "ex-jp-tcp", name: "日本 · TCP备用", proto: "VLESS Reality",
+                     address: "jp.shiluo.net:8443", raw: "", recognized: true),
+            NodeItem(id: "ex-us-hy2", name: "美国 · 亚特兰大", proto: "Hysteria2",
+                     address: "82.153.71.175", raw: "", recognized: true),
+        ]
+    }
+
+    var selected: NodeItem? { nodes.first { $0.id == selectedID } }
+
+    func saveNodes() {
+        if let data = try? JSONEncoder().encode(nodes) { d.set(data, forKey: "nodes.v1") }
+    }
+    func select(_ n: NodeItem) {
+        selectedID = n.id
+        d.set(selectedID, forKey: "selectedID")
+    }
+    func deleteNode(_ n: NodeItem) {
+        nodes.removeAll { $0.id == n.id }
+        if selectedID == n.id { selectedID = nodes.first?.id ?? ""; d.set(selectedID, forKey: "selectedID") }
+        saveNodes()
+    }
+    func addSubscription(_ s: String) {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !subscriptions.contains(t) else { return }
+        subscriptions.append(t)
+        d.set(subscriptions, forKey: "subscriptions")
+    }
+    func deleteSubscription(_ s: String) {
+        subscriptions.removeAll { $0 == s }
+        d.set(subscriptions, forKey: "subscriptions")
+    }
+    func setMode(_ m: String) { mode = m; d.set(m, forKey: "mode") }
+    func restoreExamples() {
+        for ex in Store.examples where !nodes.contains(where: { $0.id == ex.id }) {
+            nodes.append(ex)
+        }
+        saveNodes()
+    }
+    func clearNodes() {
+        nodes = []; selectedID = ""
+        d.set("", forKey: "selectedID"); saveNodes()
+    }
+
+    /// 导入多行文本，返回提示语
+    func importText(_ text: String) -> String {
+        let lines = text.split(whereSeparator: { $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "没有可导入的内容" }
+        var addedNodes = 0, addedSubs = 0, unknown = 0
+        for line in lines {
+            let lower = line.lowercased()
+            if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                addSubscription(line); addedSubs += 1
+            } else {
+                let node = Store.parse(line)
+                nodes.append(node); addedNodes += 1
+                if !node.recognized { unknown += 1 }
+                if selectedID.isEmpty { select(node) }
+            }
+        }
+        saveNodes()
+        var parts: [String] = []
+        if addedNodes > 0 { parts.append("导入节点 \(addedNodes) 个") }
+        if addedSubs > 0 { parts.append("添加订阅 \(addedSubs) 条") }
+        if unknown > 0 { parts.append("其中 \(unknown) 条格式未识别，已原样保存") }
+        return parts.joined(separator: "，")
+    }
+
+    static func parse(_ raw: String) -> NodeItem {
+        let schemes: [String: String] = [
+            "hysteria2": "Hysteria2", "hy2": "Hysteria2", "vless": "VLESS",
+            "trojan": "Trojan", "ss": "Shadowsocks", "vmess": "VMess",
+            "socks": "SOCKS5", "socks5": "SOCKS5", "tuic": "TUIC",
+        ]
+        let id = UUID().uuidString
+        guard let sep = raw.range(of: "://") else {
+            return NodeItem(id: id, name: "未识别链接", proto: "未知",
+                            address: String(raw.prefix(42)), raw: raw, recognized: false)
+        }
+        let scheme = String(raw[..<sep.lowerBound]).lowercased()
+        guard let proto = schemes[scheme] else {
+            return NodeItem(id: id, name: "未识别链接", proto: "未知",
+                            address: String(raw.prefix(42)), raw: raw, recognized: false)
+        }
+        var name = ""
+        if let hash = raw.firstIndex(of: "#") {
+            let frag = String(raw[raw.index(after: hash)...])
+            name = frag.removingPercentEncoding ?? frag
+        }
+        var host = ""
+        var port = ""
+        if let comps = URLComponents(string: raw), let h = comps.host, !h.isEmpty {
+            host = h
+            if let p = comps.port { port = String(p) }
+        } else {
+            // ss:// 等 URLComponents 解析不了的，手工找 @host:port
+            let body = String(raw[sep.upperBound...])
+            let main = body.split(separator: "#").first.map(String.init) ?? body
+            let afterAt = main.split(separator: "@").last.map(String.init) ?? main
+            let hostPort = afterAt.split(separator: "/").first.map(String.init) ?? afterAt
+            let hp = hostPort.split(separator: "?").first.map(String.init) ?? hostPort
+            if let colon = hp.lastIndex(of: ":") {
+                host = String(hp[..<colon])
+                port = String(hp[hp.index(after: colon)...])
+            } else { host = hp }
+        }
+        if name.isEmpty { name = host.isEmpty ? proto + " 节点" : host }
+        let address = port.isEmpty ? host : "\(host):\(port)"
+        return NodeItem(id: id, name: name, proto: proto,
+                        address: address.isEmpty ? String(raw.prefix(42)) : address,
+                        raw: raw, recognized: true)
+    }
+}
+
+// MARK: - VPN
+
+final class VPNManager: ObservableObject {
+    @Published var status: NEVPNStatus = .invalid
+    @Published var message: String = ""
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
+
+    var isOn: Bool { status == .connected || status == .connecting || status == .reasserting }
+    var statusText: String {
+        switch status {
+        case .invalid: return "无配置"
+        case .disconnected: return "未连接"
+        case .connecting: return "连接中…"
+        case .connected: return "已连接（测试隧道）"
+        case .reasserting: return "重连中…"
+        case .disconnecting: return "断开中…"
+        @unknown default: return "未知"
+        }
+    }
 
     init() {
         observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
-            self?.refreshStatus()
+            self?.refresh()
         }
-        loadExisting()
+        load()
     }
 
-    private func describe(_ s: NEVPNStatus) -> String {
-        switch s {
-        case .invalid: return "invalid（无配置/无效）"
-        case .disconnected: return "disconnected（未连接）"
-        case .connecting: return "connecting（连接中）"
-        case .connected: return "connected（已连接）"
-        case .reasserting: return "reasserting（重连中）"
-        case .disconnecting: return "disconnecting（断开中）"
-        @unknown default: return "unknown(\(s.rawValue))"
-        }
-    }
+    private func refresh() { status = manager?.connection.status ?? .invalid }
 
-    private func refreshStatus() {
-        if let m = manager {
-            statusText = describe(m.connection.status)
-        } else {
-            statusText = "无配置"
-        }
-    }
-
-    private func append(_ s: String) {
-        log += "\n" + s
-    }
-
-    func loadExisting() {
-        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+    func load() {
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                if let error {
-                    self.append("loadAllFromPreferences 失败: \(error.localizedDescription) | \(error)")
-                    return
-                }
-                self.manager = managers?.first
-                self.refreshStatus()
-                self.append("已有 VPN 配置数量: \(managers?.count ?? 0)，当前状态: \(self.statusText)")
+                self?.manager = managers?.first
+                self?.refresh()
             }
         }
     }
 
-    func addAndConnect() {
-        log = "开始测试…"
+    func toggle(nodeName: String) {
+        if isOn {
+            manager?.connection.stopVPNTunnel()
+            message = "已断开"
+            return
+        }
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let error {
-                    self.append("❌ loadAllFromPreferences 失败: \(error.localizedDescription)\n原始错误: \(error)")
+                    self.message = "读取配置失败：\(error.localizedDescription)"
                     return
                 }
                 let m = managers?.first ?? NETunnelProviderManager()
@@ -68,32 +213,25 @@ final class VPNTester: ObservableObject {
                 proto.providerBundleIdentifier = "com.shiluo.proxytest.tunnel"
                 proto.serverAddress = "127.0.0.1"
                 m.protocolConfiguration = proto
-                m.localizedDescription = "代理测试"
+                m.localizedDescription = "失落代理"
                 m.isEnabled = true
                 self.manager = m
-                self.append("正在保存 VPN 配置（应弹出系统确认）…")
                 m.saveToPreferences { [weak self] saveError in
                     DispatchQueue.main.async {
                         guard let self else { return }
                         if let saveError {
-                            self.append("❌ 保存失败: \(saveError.localizedDescription)\n原始错误: \(saveError)\n→ 多半是证书不带 packet-tunnel 权限")
+                            self.message = "保存失败：\(saveError.localizedDescription)"
                             return
                         }
-                        self.append("✅ 保存成功！证书带 packet-tunnel 权限。")
-                        m.loadFromPreferences { [weak self] loadError in
+                        m.loadFromPreferences { [weak self] _ in
                             DispatchQueue.main.async {
-                                guard let self else { return }
-                                if let loadError {
-                                    self.append("⚠️ 重新加载失败: \(loadError.localizedDescription)\n原始错误: \(loadError)")
-                                    return
-                                }
                                 do {
                                     try m.connection.startVPNTunnel()
-                                    self.append("已发起连接，等待状态变为 connected…\n注意：测试隧道会黑洞流量，连上后请点「断开并删除配置」恢复上网。")
+                                    self?.message = "已连接「\(nodeName)」测试隧道"
                                 } catch {
-                                    self.append("❌ startVPNTunnel 失败: \(error.localizedDescription)\n原始错误: \(error)")
+                                    self?.message = "连接失败：\(error.localizedDescription)"
                                 }
-                                self.refreshStatus()
+                                self?.refresh()
                             }
                         }
                     }
@@ -102,70 +240,462 @@ final class VPNTester: ObservableObject {
         }
     }
 
-    func disconnectAndDelete() {
-        guard let m = manager else {
-            append("没有可删除的配置")
-            loadExisting()
-            return
-        }
-        m.connection.stopVPNTunnel()
-        m.removeFromPreferences { [weak self] error in
+    func deleteConfig() {
+        manager?.connection.stopVPNTunnel()
+        manager?.removeFromPreferences { [weak self] error in
             DispatchQueue.main.async {
-                guard let self else { return }
                 if let error {
-                    self.append("❌ 删除失败: \(error.localizedDescription)\n原始错误: \(error)")
+                    self?.message = "删除失败：\(error.localizedDescription)"
                 } else {
-                    self.append("✅ 已断开并删除 VPN 配置")
-                    self.manager = nil
-                    self.refreshStatus()
+                    self?.message = "已删除 VPN 配置"
+                    self?.manager = nil
+                    self?.refresh()
                 }
             }
         }
     }
 }
 
+// MARK: - 界面
+
+private let bgColor = Color(red: 0.957, green: 0.945, blue: 0.918) // #f4f1ea
+private let orangeColor = Color(red: 0.851, green: 0.604, blue: 0.169)
+private let redColor = Color(red: 0.753, green: 0.224, blue: 0.169)
+private let grayColor = Color(red: 0.604, green: 0.584, blue: 0.541)
+
+enum Tab: String, CaseIterable {
+    case nodes = "节点", subs = "订阅", rules = "规则", settings = "设置"
+    var icon: String {
+        switch self {
+        case .nodes: return "square.grid.2x2"
+        case .subs: return "tray.full"
+        case .rules: return "list.bullet.rectangle"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
 struct ContentView: View {
-    @StateObject private var tester = VPNTester()
-    private let bg = Color(red: 0.957, green: 0.945, blue: 0.918) // #f4f1ea
-    private let orange = Color(red: 0.851, green: 0.604, blue: 0.169)
+    @StateObject private var store = Store()
+    @StateObject private var vpn = VPNManager()
+    @State private var tab: Tab = .nodes
+    @State private var search = ""
+    @State private var showImport = false
+    @State private var toast = ""
 
     var body: some View {
         ZStack {
-            bg.ignoresSafeArea()
+            bgColor.ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                Group {
+                    switch tab {
+                    case .nodes: nodesPage
+                    case .subs: subsPage
+                    case .rules: rulesPage
+                    case .settings: settingsPage
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                tabBar
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+
+            if !toast.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(toast).font(.system(size: 12))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color.black.opacity(0.82))
+                        .foregroundColor(.white).cornerRadius(999)
+                        .padding(.bottom, 86)
+                }
+                .transition(.opacity)
+            }
+        }
+        .sheet(isPresented: $showImport) {
+            ImportView { text in
+                showToast(store.importText(text))
+            }
+        }
+        .onChange(of: vpn.message) { msg in
+            if !msg.isEmpty { showToast(msg) }
+        }
+    }
+
+    private func showToast(_ s: String) {
+        withAnimation { toast = s }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+            withAnimation { if toast == s { toast = "" } }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Button {
+                vpn.load()
+                showToast("状态已刷新：\(vpn.statusText)")
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 14, weight: .semibold)).foregroundColor(redColor)
+                    .frame(width: 36, height: 36).background(Color.white).clipShape(Circle())
+                    .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
+            }
+            Spacer()
+            Text(tab.rawValue).font(.system(size: 16, weight: .semibold))
+            Spacer()
+            Button { showImport = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .semibold)).foregroundColor(redColor)
+                    .frame(width: 36, height: 36).background(Color.white).clipShape(Circle())
+                    .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
+            }
+        }
+        .padding(.bottom, 12)
+    }
+
+    // 节点页
+    private var filteredNodes: [NodeItem] {
+        if search.isEmpty { return store.nodes }
+        return store.nodes.filter {
+            $0.name.localizedCaseInsensitiveContains(search) ||
+            $0.address.localizedCaseInsensitiveContains(search) ||
+            $0.proto.localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    private var nodesPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 9) {
+                // 连接卡
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vpn.statusText).font(.system(size: 14, weight: .semibold))
+                        Text(store.selected.map { "当前：\($0.name)" } ?? "未选择节点")
+                            .font(.system(size: 11)).foregroundColor(grayColor)
+                        Text("界面版 · 引擎未接入，连上会断网，测完断开")
+                            .font(.system(size: 11)).foregroundColor(orangeColor)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vpn.isOn },
+                        set: { _ in vpn.toggle(nodeName: store.selected?.name ?? "节点") }
+                    ))
+                    .labelsHidden()
+                    .tint(.green)
+                }
+                .padding(14).background(Color.white).cornerRadius(20)
+
+                // 搜索
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundColor(grayColor)
+                    TextField("搜索节点", text: $search).font(.system(size: 13))
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundColor(grayColor)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Color(red: 0.914, green: 0.898, blue: 0.859)).cornerRadius(999)
+
+                if filteredNodes.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("还没有节点").font(.system(size: 14, weight: .semibold))
+                        Text("点右上角 + 粘贴节点链接导入").font(.system(size: 11)).foregroundColor(grayColor)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 28)
+                    .background(Color.white).cornerRadius(20)
+                }
+
+                ForEach(filteredNodes) { node in
+                    nodeCard(node)
+                }
+
+                Text("长按节点可删除 · 示例节点可删，导入你自己的")
+                    .font(.system(size: 11)).foregroundColor(grayColor)
+                    .padding(.top, 2).padding(.bottom, 6)
+            }
+        }
+    }
+
+    private func nodeCard(_ node: NodeItem) -> some View {
+        let selected = node.id == store.selectedID
+        return Button { store.select(node) } label: {
+            HStack(spacing: 12) {
+                Text(iconText(node))
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color(red: 0.953, green: 0.937, blue: 0.894))
+                    .cornerRadius(12).foregroundColor(.primary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(node.name).font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary).lineLimit(1)
+                    Text("\(node.proto) · \(node.address)")
+                        .font(.system(size: 12)).foregroundColor(orangeColor).lineLimit(1)
+                    Text(node.recognized ? "延迟 -- ms" : "格式未识别，已原样保存")
+                        .font(.system(size: 11)).foregroundColor(grayColor)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
+                        .foregroundColor(redColor)
+                } else {
+                    Image(systemName: "chevron.right").font(.system(size: 12))
+                        .foregroundColor(Color(red: 0.788, green: 0.769, blue: 0.722))
+                }
+            }
+            .padding(12)
+            .background(Color.white).cornerRadius(20)
+            .overlay(RoundedRectangle(cornerRadius: 20)
+                .stroke(selected ? redColor : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { store.select(node) } label: { Label("设为当前节点", systemImage: "checkmark") }
+            if !node.raw.isEmpty {
+                Button {
+                    UIPasteboard.general.string = node.raw
+                    showToast("节点链接已复制")
+                } label: { Label("复制链接", systemImage: "doc.on.doc") }
+            }
+            Button(role: .destructive) {
+                store.deleteNode(node)
+                showToast("已删除「\(node.name)」")
+            } label: { Label("删除节点", systemImage: "trash") }
+        }
+    }
+
+    private func iconText(_ node: NodeItem) -> String {
+        if node.name.contains("日本") { return "JP" }
+        if node.name.contains("美国") { return "US" }
+        if node.name.contains("香港") { return "HK" }
+        if node.name.contains("新加坡") { return "SG" }
+        return String(node.proto.prefix(2)).uppercased()
+    }
+
+    // 订阅页
+    @State private var newSub = ""
+    private var subsPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 9) {
+                HStack(spacing: 8) {
+                    TextField("粘贴订阅链接 https://…", text: $newSub)
+                        .font(.system(size: 13)).autocapitalization(.none).disableAutocorrection(true)
+                    Button("添加") {
+                        let t = newSub.trimmingCharacters(in: .whitespaces)
+                        if t.isEmpty { showToast("先粘贴订阅链接") }
+                        else { store.addSubscription(t); newSub = ""; showToast("订阅已添加") }
+                    }
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(redColor)
+                }
+                .padding(14).background(Color.white).cornerRadius(20)
+
+                if store.subscriptions.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("还没有订阅").font(.system(size: 14, weight: .semibold))
+                        Text("添加后会保存在本机，引擎版再拉取节点")
+                            .font(.system(size: 11)).foregroundColor(grayColor)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 28)
+                    .background(Color.white).cornerRadius(20)
+                }
+
+                ForEach(store.subscriptions, id: \.self) { sub in
+                    HStack(spacing: 12) {
+                        Image(systemName: "link").font(.system(size: 14))
+                            .frame(width: 44, height: 44)
+                            .background(Color(red: 0.933, green: 0.965, blue: 0.933))
+                            .cornerRadius(12)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(hostOf(sub)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            Text(sub).font(.system(size: 12)).foregroundColor(orangeColor).lineLimit(1)
+                            Text("界面版暂不拉取，长按可删除").font(.system(size: 11)).foregroundColor(grayColor)
+                        }
+                        Spacer()
+                        Button { showToast("引擎接入后可更新订阅") } label: {
+                            Image(systemName: "arrow.clockwise").font(.system(size: 14)).foregroundColor(grayColor)
+                        }
+                    }
+                    .padding(12).background(Color.white).cornerRadius(20)
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = sub
+                            showToast("订阅链接已复制")
+                        } label: { Label("复制链接", systemImage: "doc.on.doc") }
+                        Button(role: .destructive) {
+                            store.deleteSubscription(sub)
+                            showToast("订阅已删除")
+                        } label: { Label("删除订阅", systemImage: "trash") }
+                    }
+                }
+            }
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func hostOf(_ s: String) -> String {
+        URLComponents(string: s)?.host ?? "订阅"
+    }
+
+    // 规则页
+    @AppStorage("rule.cnDirect") private var cnDirect = true
+    @AppStorage("rule.globalProxy") private var globalProxy = true
+    @AppStorage("rule.adBlock") private var adBlock = false
+
+    private var rulesPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 9) {
+                ForEach([("global", "全局代理", "所有流量走当前节点"),
+                         ("rule", "规则分流", "国内直连，国外走节点"),
+                         ("direct", "全部直连", "不走节点")], id: \.0) { item in
+                    Button { store.setMode(item.0); showToast("已切换：\(item.1)") } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.1).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
+                                Text(item.2).font(.system(size: 11)).foregroundColor(grayColor)
+                            }
+                            Spacer()
+                            if store.mode == item.0 {
+                                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(redColor)
+                            }
+                        }
+                        .padding(14).background(Color.white).cornerRadius(20)
+                        .overlay(RoundedRectangle(cornerRadius: 20)
+                            .stroke(store.mode == item.0 ? redColor : Color.clear, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ruleToggle("国内直连", "大陆域名/IP 不走节点", $cnDirect)
+                ruleToggle("国外代理", "境外流量走当前节点", $globalProxy)
+                ruleToggle("广告拦截", "拦截常见广告域名", $adBlock)
+
+                Text("规则为界面占位，引擎接入后生效")
+                    .font(.system(size: 11)).foregroundColor(grayColor).padding(.top, 2)
+            }
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func ruleToggle(_ title: String, _ sub: String, _ binding: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(sub).font(.system(size: 11)).foregroundColor(grayColor)
+            }
+            Spacer()
+            Toggle("", isOn: binding).labelsHidden().tint(.green)
+        }
+        .padding(14).background(Color.white).cornerRadius(20)
+    }
+
+    // 设置页
+    private var settingsPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 9) {
+                settingRow("版本", "失落代理 1.1（界面版）") { showToast("引擎未接入，下一版接") }
+                settingRow("VPN 状态", vpn.statusText) { vpn.load(); showToast("状态已刷新") }
+                settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
+                settingRow("恢复示例节点", "把三个示例节点加回来") {
+                    store.restoreExamples(); showToast("示例节点已恢复")
+                }
+                settingRow("清空全部节点", "删除本机保存的节点列表") {
+                    store.clearNodes(); showToast("节点已清空")
+                }
+                settingRow("关于", "节点只保存在本机，不上传") {
+                    showToast("导入的链接只存本机")
+                }
+            }
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func settingRow(_ title: String, _ sub: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
+                    Text(sub).font(.system(size: 12)).foregroundColor(orangeColor)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 12))
+                    .foregroundColor(Color(red: 0.788, green: 0.769, blue: 0.722))
+            }
+            .padding(14).background(Color.white).cornerRadius(20)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // 底部胶囊导航
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(Tab.allCases, id: \.self) { t in
+                Button { tab = t } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: t.icon).font(.system(size: 16))
+                        Text(t.rawValue).font(.system(size: 10))
+                    }
+                    .foregroundColor(tab == t ? redColor : Color.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(tab == t ? Color(red: 0.925, green: 0.906, blue: 0.867) : Color.clear)
+                    .cornerRadius(999)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .background(Color.white.opacity(0.82))
+        .cornerRadius(999)
+        .overlay(RoundedRectangle(cornerRadius: 999).stroke(Color.black.opacity(0.05), lineWidth: 1))
+        .padding(.top, 10)
+    }
+}
+
+// MARK: - 导入
+
+struct ImportView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    var onImport: (String) -> Void
+
+    var body: some View {
+        ZStack {
+            bgColor.ignoresSafeArea()
             VStack(spacing: 12) {
-                Text("代理测试").font(.system(size: 16, weight: .semibold))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("VPN 状态").font(.system(size: 14, weight: .semibold))
-                    Text(tester.statusText).font(.system(size: 12)).foregroundColor(orange)
-                    Text("com.shiluo.proxytest.tunnel").font(.system(size: 11)).foregroundColor(.gray)
+                HStack {
+                    Button("取消") { dismiss() }
+                        .font(.system(size: 13)).foregroundColor(grayColor)
+                    Spacer()
+                    Text("导入节点").font(.system(size: 16, weight: .semibold))
+                    Spacer()
+                    Button("导入") {
+                        onImport(text)
+                        dismiss()
+                    }
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(redColor)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color.white)
-                .cornerRadius(20)
-
-                Button(action: { tester.addAndConnect() }) {
-                    Text("添加 VPN 配置并连接").font(.system(size: 14, weight: .semibold))
+                Text("粘贴节点链接（hysteria2://、vless://、trojan://、ss:// 等）或订阅链接，一行一个。只保存在本机。")
+                    .font(.system(size: 11)).foregroundColor(grayColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                TextEditor(text: $text)
+                    .font(.system(size: 13))
+                    .frame(minHeight: 180)
+                    .padding(8)
+                    .background(Color.white).cornerRadius(20)
+                    .autocapitalization(.none).disableAutocorrection(true)
+                Button {
+                    if let s = UIPasteboard.general.string { text = s }
+                } label: {
+                    Text("从剪贴板粘贴").font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(Color.white).cornerRadius(20)
-                        .foregroundColor(Color(red: 0.753, green: 0.224, blue: 0.169))
+                        .background(Color.white).cornerRadius(20).foregroundColor(redColor)
                 }
-                Button(action: { tester.disconnectAndDelete() }) {
-                    Text("断开并删除配置").font(.system(size: 14))
-                        .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(Color.white).cornerRadius(20)
-                        .foregroundColor(.primary)
-                }
-
-                ScrollView {
-                    Text(tester.log)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .padding(14)
-                .background(Color.white)
-                .cornerRadius(20)
+                Spacer()
             }
             .padding(14)
         }

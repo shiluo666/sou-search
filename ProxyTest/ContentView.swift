@@ -344,18 +344,35 @@ enum Tab: String, CaseIterable {
 // MARK: - 液态玻璃
 
 extension View {
-    /// 液态玻璃卡片：iOS 26+ 用 glassEffect，低版本回退毛玻璃材质
-    func glassCard(cornerRadius: CGFloat = 20) -> some View {
-        modifier(GlassCard(cornerRadius: cornerRadius))
+    /// 液态玻璃卡片：iOS 26+ 用 glassEffect，低版本回退毛玻璃材质。
+    /// strong=true 用于导航/连接卡/按钮：带白色 tint 和高光描边，玻璃感更明显；
+    /// 普通卡片只带淡淡 tint，保证文字可读。
+    func glassCard(cornerRadius: CGFloat = 20, strong: Bool = false) -> some View {
+        modifier(GlassCard(cornerRadius: cornerRadius, strong: strong))
     }
 }
 
 struct GlassCard: ViewModifier {
     var cornerRadius: CGFloat
+    var strong: Bool = false
+
+    private var highlight: LinearGradient {
+        LinearGradient(
+            colors: [Color.white.opacity(strong ? 0.95 : 0.65),
+                     Color.white.opacity(strong ? 0.25 : 0.15)],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius))
+            content
+                .glassEffect(.regular.tint(Color.white.opacity(strong ? 0.32 : 0.18)),
+                             in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(highlight, lineWidth: strong ? 1.2 : 1))
+                .shadow(color: .black.opacity(strong ? 0.10 : 0.05),
+                        radius: strong ? 12 : 6, y: strong ? 4 : 2)
         } else {
             fallback(content)
         }
@@ -370,9 +387,37 @@ struct GlassCard: ViewModifier {
             content
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
                 .overlay(RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(Color.white.opacity(0.55), lineWidth: 1))
-                .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+                    .fill(Color.white.opacity(strong ? 0.28 : 0.14)))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(highlight, lineWidth: strong ? 1.2 : 1))
+                .shadow(color: .black.opacity(strong ? 0.10 : 0.05),
+                        radius: strong ? 12 : 6, y: strong ? 4 : 2)
         }
+    }
+}
+
+/// 背景淡光晕：给液态玻璃一点可折射的颜色，保持克制
+struct AmbientGlow: View {
+    var body: some View {
+        ZStack {
+            bgColor
+            Circle()
+                .fill(Color(red: 0.98, green: 0.76, blue: 0.45).opacity(0.38))
+                .frame(width: 340, height: 340)
+                .blur(radius: 90)
+                .offset(x: 150, y: -300)
+            Circle()
+                .fill(Color(red: 0.55, green: 0.78, blue: 0.66).opacity(0.30))
+                .frame(width: 320, height: 320)
+                .blur(radius: 95)
+                .offset(x: -160, y: 320)
+            Circle()
+                .fill(Color(red: 0.62, green: 0.72, blue: 0.92).opacity(0.22))
+                .frame(width: 260, height: 260)
+                .blur(radius: 90)
+                .offset(x: 170, y: 260)
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -388,7 +433,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            bgColor.ignoresSafeArea()
+            AmbientGlow()
             VStack(spacing: 0) {
                 header
                 Group {
@@ -400,11 +445,16 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                tabBar
             }
             .padding(.horizontal, 14)
             .padding(.top, 6)
-            .padding(.bottom, 10)
+            // 底部导航悬浮在内容之上，滚动时卡片从玻璃下透出
+            VStack {
+                Spacer()
+                tabBar
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
 
             if !toast.isEmpty {
                 VStack {
@@ -446,7 +496,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 14, weight: .semibold)).foregroundColor(redColor)
-                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18)
+                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18, strong: true)
                     .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
             }
             Spacer()
@@ -455,7 +505,7 @@ struct ContentView: View {
             Button { showImport = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .semibold)).foregroundColor(redColor)
-                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18)
+                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18, strong: true)
                     .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
             }
         }
@@ -492,7 +542,7 @@ struct ContentView: View {
                     .labelsHidden()
                     .tint(.green)
                 }
-                .padding(14).glassCard()
+                .padding(14).glassCard(strong: true)
 
                 // 搜索
                 HStack(spacing: 6) {
@@ -522,7 +572,7 @@ struct ContentView: View {
 
                 Text("长按节点可删除 · 示例节点可删，导入你自己的")
                     .font(.system(size: 11)).foregroundColor(grayColor)
-                    .padding(.top, 2).padding(.bottom, 6)
+                    .padding(.top, 2).padding(.bottom, 86)
             }
         }
     }
@@ -611,7 +661,7 @@ struct ContentView: View {
                             Text("扫码添加").font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .glassCard().foregroundColor(redColor)
+                        .glassCard(strong: true).foregroundColor(redColor)
                     }
                     if !store.subscriptions.isEmpty {
                         Button { updateAllSubs() } label: {
@@ -624,7 +674,7 @@ struct ContentView: View {
                                 Text("全部更新").font(.system(size: 13, weight: .semibold))
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .glassCard().foregroundColor(redColor)
+                            .glassCard(strong: true).foregroundColor(redColor)
                         }
                         .disabled(updatingSub != nil)
                     }
@@ -688,7 +738,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, 86)
         }
     }
 
@@ -760,7 +810,7 @@ struct ContentView: View {
                 Text("规则随连接配置一同下发引擎")
                     .font(.system(size: 11)).foregroundColor(grayColor).padding(.top, 2)
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, 86)
         }
     }
 
@@ -793,7 +843,7 @@ struct ContentView: View {
                     showToast("导入的链接只存本机")
                 }
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, 86)
         }
     }
 
@@ -832,7 +882,7 @@ struct ContentView: View {
             }
         }
         .padding(6)
-        .glassCard(cornerRadius: 999)
+        .glassCard(cornerRadius: 999, strong: true)
         .padding(.top, 10)
     }
 }
@@ -848,7 +898,7 @@ struct ImportView: View {
 
     var body: some View {
         ZStack {
-            bgColor.ignoresSafeArea()
+            AmbientGlow()
             VStack(spacing: 12) {
                 HStack {
                     Button("取消") { dismiss() }
@@ -872,7 +922,7 @@ struct ImportView: View {
                             Text("扫码导入").font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .glassCard().foregroundColor(redColor)
+                        .glassCard(strong: true).foregroundColor(redColor)
                     }
                     PhotoQRButton { codes in
                         if codes.isEmpty {
@@ -898,7 +948,7 @@ struct ImportView: View {
                 } label: {
                     Text("从剪贴板粘贴").font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .glassCard().foregroundColor(redColor)
+                        .glassCard(strong: true).foregroundColor(redColor)
                 }
                 Spacer()
             }

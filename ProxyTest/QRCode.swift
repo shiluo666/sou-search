@@ -54,7 +54,7 @@ struct QRDisplayView: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.957, green: 0.945, blue: 0.918).ignoresSafeArea()
+            AmbientGlow()
             VStack(spacing: 14) {
                 HStack {
                     Button("关闭") { dismiss() }
@@ -101,7 +101,7 @@ struct QRDisplayView: View {
                     Text(copied ? "已复制" : "复制链接")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .glassCard()
+                        .glassCard(strong: true)
                         .foregroundColor(Color(red: 0.753, green: 0.224, blue: 0.169))
                 }
 
@@ -297,7 +297,7 @@ struct PhotoQRButton: View {
                 Text("相册识别").font(.system(size: 13, weight: .semibold))
             }
             .frame(maxWidth: .infinity).padding(.vertical, 12)
-            .glassCard()
+            .glassCard(strong: true)
             .foregroundColor(Color(red: 0.753, green: 0.224, blue: 0.169))
         }
         .onChange(of: pickerItem) { item in

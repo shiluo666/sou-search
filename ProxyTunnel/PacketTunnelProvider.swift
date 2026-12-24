@@ -3,7 +3,7 @@ import Libbox
 import Network
 import NetworkExtension
 
-/// sing-box (Libbox) 内核接入：主 App 经 providerConfiguration 传配置 JSON，
+/// sing-box (Libbox) 内核接入（v1.2）：主 App 经 providerConfiguration 传配置 JSON，
 /// 扩展内启动 CommandServer，OpenTun 回调里设置系统隧道并把 tun fd 交给内核。
 class PacketTunnelProvider: NEPacketTunnelProvider {
     private var commandServer: LibboxCommandServer?

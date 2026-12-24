@@ -51,8 +51,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         setupOptions.oomKillerEnabled = true
         setupOptions.oomKillerDisabled = false
         var setupError: NSError?
-        LibboxSetup(setupOptions, &setupError)
-        if let setupError { throw setupError }
+        guard LibboxSetup(setupOptions, &setupError) else {
+            throw setupError ?? NSError(domain: "ProxyTunnel", code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "sing-box setup 失败"])
+        }
 
         let platform = PlatformInterfaceImpl(tunnel: self)
         platformInterface = platform
@@ -258,7 +260,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
         nwMonitor = nil
     }
 
-    func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol? {
+    func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
         var interfaces: [LibboxNetworkInterface] = []
         if let path = nwMonitor?.currentPath, path.status != .unsatisfied {
             for iface in path.availableInterfaces {
@@ -315,16 +317,25 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     }
     func cancelNotification(_ identifier: String?, typeID: Int32) throws {}
     func sendNotification(_ notification: LibboxNotification?) throws {}
+    func send(_ notification: LibboxNotification?) throws {}
+    func usePlatformAutoDetectControl() -> Bool { false }
+    func autoDetectControl(_ fd: Int32) throws {}
     func checkPlatformShell() throws { throw notSupported("shell") }
-    func lookupSFTPServer() throws -> String { throw notSupported("sftp") }
+    func lookupSFTPServer(_ error: NSErrorPointer) -> String {
+        error?.pointee = notSupported("sftp")
+        return ""
+    }
     func lookupUser(_ username: String?) throws -> LibboxPlatformUser { throw notSupported("lookupUser") }
-    func readSystemSSHHostKey() throws -> String { throw notSupported("ssh") }
-    func createBridge(_ options: LibboxBridgeOptions?) throws -> LibboxBridgeSessionProtocol? {
+    func readSystemSSHHostKey(_ error: NSErrorPointer) -> String {
+        error?.pointee = notSupported("ssh")
+        return ""
+    }
+    func createBridge(_ options: LibboxBridgeOptions?) throws -> LibboxBridgeSessionProtocol {
         throw notSupported("bridge")
     }
     func openShellSession(_ user: LibboxPlatformUser?, command: String?,
                           environ: LibboxStringIteratorProtocol?, term: String?,
-                          rows: Int32, cols: Int32) throws -> LibboxShellSessionProtocol? {
+                          rows: Int32, cols: Int32) throws -> LibboxShellSessionProtocol {
         throw notSupported("shell")
     }
     func startNeighborMonitor(_ listener: LibboxNeighborUpdateListenerProtocol?) throws {}

@@ -1,0 +1,189 @@
+import Foundation
+
+/// 把用户导入的节点链接转成 sing-box 配置 JSON。
+/// 支持 hysteria2 / vless(reality) / trojan / shadowsocks，其余返回 nil 并由界面提示。
+enum SingBoxConfig {
+
+    static func makeConfig(rawLink: String, mode: String) -> String? {
+        guard let outbound = outbound(from: rawLink) else { return nil }
+        var route: [String: Any] = [
+            "auto_detect_interface": true,
+            "default_domain_resolver": "dns-remote",
+        ]
+        switch mode {
+        case "direct":
+            route["final"] = "direct"
+        case "global":
+            route["final"] = "proxy"
+        default: // rule：国内域名/IP 直连，其余走节点（不塞大规则集，用内置 geoip/geosite 需远程规则集，这里用简单规则）
+            route["rules"] = [
+                ["ip_is_private": true, "outbound": "direct"],
+                ["domain_suffix": [".cn"], "outbound": "direct"],
+            ]
+            route["final"] = "proxy"
+        }
+        let config: [String: Any] = [
+            "log": ["level": "info", "timestamp": true],
+            "dns": [
+                "servers": [
+                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
+                    ["type": "local", "tag": "dns-local"],
+                ],
+                "final": "dns-remote",
+                "strategy": "prefer_ipv4",
+            ],
+            "inbounds": [[
+                "type": "tun", "tag": "tun-in",
+                "address": ["172.19.0.1/30"],
+                "mtu": 1280,
+                "auto_route": true,
+                "strict_route": true,
+                "stack": "system",
+            ]],
+            "outbounds": [
+                outbound,
+                ["type": "direct", "tag": "direct"],
+            ],
+            "route": route,
+            "experimental": ["cache_file": ["enabled": true]],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: config),
+              let s = String(data: data, encoding: .utf8) else { return nil }
+        return s
+    }
+
+    static func outbound(from raw: String) -> [String: Any]? {
+        let link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sep = link.range(of: "://") else { return nil }
+        let scheme = String(link[..<sep.lowerBound]).lowercased()
+        switch scheme {
+        case "hysteria2", "hy2": return hysteria2(link)
+        case "vless": return vless(link)
+        case "trojan": return trojan(link)
+        case "ss": return shadowsocks(link)
+        default: return nil
+        }
+    }
+
+    private static func query(_ c: URLComponents) -> [String: String] {
+        var q: [String: String] = [:]
+        for item in c.queryItems ?? [] { q[item.name.lowercased()] = item.value ?? "" }
+        return q
+    }
+
+    private static func hysteria2(_ link: String) -> [String: Any]? {
+        guard let c = URLComponents(string: link), let host = c.host else { return nil }
+        let q = query(c)
+        var tls: [String: Any] = ["enabled": true]
+        if let sni = q["sni"], !sni.isEmpty { tls["server_name"] = sni }
+        if q["insecure"] == "1" || q["allowinsecure"] == "1" { tls["insecure"] = true }
+        var ob: [String: Any] = [
+            "type": "hysteria2", "tag": "proxy",
+            "server": host, "server_port": c.port ?? 443,
+            "password": c.password ?? c.user ?? "",
+            "tls": tls,
+        ]
+        if let obfs = q["obfs"], !obfs.isEmpty {
+            ob["obfs"] = ["type": obfs, "password": q["obfs-password"] ?? ""]
+        }
+        return ob
+    }
+
+    private static func vless(_ link: String) -> [String: Any]? {
+        guard let c = URLComponents(string: link), let host = c.host,
+              let uuid = c.user, !uuid.isEmpty else { return nil }
+        let q = query(c)
+        var ob: [String: Any] = [
+            "type": "vless", "tag": "proxy",
+            "server": host, "server_port": c.port ?? 443,
+            "uuid": uuid,
+        ]
+        if let flow = q["flow"], !flow.isEmpty { ob["flow"] = flow }
+        let security = (q["security"] ?? "").lowercased()
+        if security == "reality" || security == "tls" {
+            var tls: [String: Any] = ["enabled": true]
+            if let sni = q["sni"], !sni.isEmpty { tls["server_name"] = sni }
+            if q["allowinsecure"] == "1" { tls["insecure"] = true }
+            let fp = q["fp"] ?? "chrome"
+            tls["utls"] = ["enabled": true, "fingerprint": fp]
+            if security == "reality" {
+                tls["reality"] = [
+                    "enabled": true,
+                    "public_key": q["pbk"] ?? "",
+                    "short_id": q["sid"] ?? "",
+                ]
+            }
+            ob["tls"] = tls
+        }
+        let type = (q["type"] ?? "tcp").lowercased()
+        if type == "ws" {
+            ob["transport"] = ["type": "ws", "path": q["path"] ?? "/",
+                               "headers": ["Host": q["host"] ?? ""]]
+        } else if type == "grpc" {
+            ob["transport"] = ["type": "grpc", "service_name": q["servicename"] ?? ""]
+        }
+        return ob
+    }
+
+    private static func trojan(_ link: String) -> [String: Any]? {
+        guard let c = URLComponents(string: link), let host = c.host else { return nil }
+        let q = query(c)
+        var tls: [String: Any] = ["enabled": true]
+        if let sni = q["sni"], !sni.isEmpty { tls["server_name"] = sni }
+        if q["allowinsecure"] == "1" { tls["insecure"] = true }
+        return [
+            "type": "trojan", "tag": "proxy",
+            "server": host, "server_port": c.port ?? 443,
+            "password": c.password ?? c.user ?? "",
+            "tls": tls,
+        ]
+    }
+
+    private static func shadowsocks(_ link: String) -> [String: Any]? {
+        // ss://base64(method:password)@host:port#name 或 ss://method:password@host:port
+        var body = String(link.dropFirst("ss://".count))
+        if let hash = body.firstIndex(of: "#") { body = String(body[..<hash]) }
+        if let qm = body.firstIndex(of: "?") { body = String(body[..<qm]) }
+        guard let at = body.lastIndex(of: "@") else {
+            // 整体 base64
+            guard let decoded = base64Decode(body),
+                  let at2 = decoded.lastIndex(of: "@") else { return nil }
+            return ssParts(userinfo: String(decoded[..<at2]),
+                           hostPort: String(decoded[decoded.index(after: at2)...]))
+        }
+        var userinfo = String(body[..<at])
+        let hostPort = String(body[body.index(after: at)...])
+        if !userinfo.contains(":"), let decoded = base64Decode(userinfo) {
+            userinfo = decoded
+        } else {
+            userinfo = userinfo.removingPercentEncoding ?? userinfo
+        }
+        return ssParts(userinfo: userinfo, hostPort: hostPort)
+    }
+
+    private static func ssParts(userinfo: String, hostPort: String) -> [String: Any]? {
+        guard let colon = userinfo.firstIndex(of: ":") else { return nil }
+        let method = String(userinfo[..<colon])
+        let password = String(userinfo[userinfo.index(after: colon)...])
+        var host = hostPort
+        var port = 8388
+        if let c = hostPort.lastIndex(of: ":") {
+            host = String(hostPort[..<c])
+            port = Int(hostPort[hostPort.index(after: c)...]) ?? 8388
+        }
+        host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return [
+            "type": "shadowsocks", "tag": "proxy",
+            "server": host, "server_port": port,
+            "method": method, "password": password,
+        ]
+    }
+
+    private static func base64Decode(_ s: String) -> String? {
+        var t = s.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while t.count % 4 != 0 { t += "=" }
+        guard let data = Data(base64Encoded: t) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}

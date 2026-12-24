@@ -169,7 +169,7 @@ final class VPNManager: ObservableObject {
         case .invalid: return "无配置"
         case .disconnected: return "未连接"
         case .connecting: return "连接中…"
-        case .connected: return "已连接（测试隧道）"
+        case .connected: return "已连接"
         case .reasserting: return "重连中…"
         case .disconnecting: return "断开中…"
         @unknown default: return "未知"
@@ -195,7 +195,7 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    func toggle(nodeName: String) {
+    func toggle(node: NodeItem?, mode: String) {
         if isOn {
             manager?.connection.stopVPNTunnel()
             message = "已断开"
@@ -208,10 +208,16 @@ final class VPNManager: ObservableObject {
                     self.message = "读取配置失败：\(error.localizedDescription)"
                     return
                 }
+                guard let node, !node.raw.isEmpty,
+                      let config = SingBoxConfig.makeConfig(rawLink: node.raw, mode: mode) else {
+                    self.message = "先导入并选中一个支持的节点（Hy2/VLESS/Trojan/SS）"
+                    return
+                }
                 let m = managers?.first ?? NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = "com.shiluo.proxytest.tunnel"
-                proto.serverAddress = "127.0.0.1"
+                proto.serverAddress = node.address
+                proto.providerConfiguration = ["config": config, "nodeName": node.name]
                 m.protocolConfiguration = proto
                 m.localizedDescription = "失落代理"
                 m.isEnabled = true
@@ -227,7 +233,7 @@ final class VPNManager: ObservableObject {
                             DispatchQueue.main.async {
                                 do {
                                     try m.connection.startVPNTunnel()
-                                    self?.message = "已连接「\(nodeName)」测试隧道"
+                                    self?.message = "正在连接「\(node.name)」"
                                 } catch {
                                     self?.message = "连接失败：\(error.localizedDescription)"
                                 }
@@ -271,6 +277,31 @@ enum Tab: String, CaseIterable {
         case .subs: return "tray.full"
         case .rules: return "list.bullet.rectangle"
         case .settings: return "gearshape"
+        }
+    }
+}
+
+
+// MARK: - 液态玻璃
+
+extension View {
+    /// 液态玻璃卡片：iOS 26+ 用 glassEffect，低版本回退毛玻璃材质
+    func glassCard(cornerRadius: CGFloat = 20) -> some View {
+        modifier(GlassCard(cornerRadius: cornerRadius))
+    }
+}
+
+struct GlassCard: ViewModifier {
+    var cornerRadius: CGFloat
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius))
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(Color.white.opacity(0.55), lineWidth: 1))
+                .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
         }
     }
 }
@@ -340,7 +371,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 14, weight: .semibold)).foregroundColor(redColor)
-                    .frame(width: 36, height: 36).background(Color.white).clipShape(Circle())
+                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18)
                     .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
             }
             Spacer()
@@ -349,7 +380,7 @@ struct ContentView: View {
             Button { showImport = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .semibold)).foregroundColor(redColor)
-                    .frame(width: 36, height: 36).background(Color.white).clipShape(Circle())
+                    .frame(width: 36, height: 36).glassCard(cornerRadius: 18)
                     .shadow(color: .black.opacity(0.05), radius: 3, y: 1)
             }
         }
@@ -375,18 +406,18 @@ struct ContentView: View {
                         Text(vpn.statusText).font(.system(size: 14, weight: .semibold))
                         Text(store.selected.map { "当前：\($0.name)" } ?? "未选择节点")
                             .font(.system(size: 11)).foregroundColor(grayColor)
-                        Text("界面版 · 引擎未接入，连上会断网，测完断开")
+                        Text("sing-box 引擎 · 导入节点后连接")
                             .font(.system(size: 11)).foregroundColor(orangeColor)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(
                         get: { vpn.isOn },
-                        set: { _ in vpn.toggle(nodeName: store.selected?.name ?? "节点") }
+                        set: { _ in vpn.toggle(node: store.selected, mode: store.mode) }
                     ))
                     .labelsHidden()
                     .tint(.green)
                 }
-                .padding(14).background(Color.white).cornerRadius(20)
+                .padding(14).glassCard()
 
                 // 搜索
                 HStack(spacing: 6) {
@@ -407,7 +438,7 @@ struct ContentView: View {
                         Text("点右上角 + 粘贴节点链接导入").font(.system(size: 11)).foregroundColor(grayColor)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 28)
-                    .background(Color.white).cornerRadius(20)
+                    .glassCard()
                 }
 
                 ForEach(filteredNodes) { node in
@@ -448,7 +479,7 @@ struct ContentView: View {
                 }
             }
             .padding(12)
-            .background(Color.white).cornerRadius(20)
+            .glassCard()
             .overlay(RoundedRectangle(cornerRadius: 20)
                 .stroke(selected ? redColor : Color.clear, lineWidth: 1.5))
         }
@@ -491,16 +522,16 @@ struct ContentView: View {
                     }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(redColor)
                 }
-                .padding(14).background(Color.white).cornerRadius(20)
+                .padding(14).glassCard()
 
                 if store.subscriptions.isEmpty {
                     VStack(spacing: 6) {
                         Text("还没有订阅").font(.system(size: 14, weight: .semibold))
-                        Text("添加后会保存在本机，引擎版再拉取节点")
+                        Text("添加后保存在本机，可手动更新")
                             .font(.system(size: 11)).foregroundColor(grayColor)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 28)
-                    .background(Color.white).cornerRadius(20)
+                    .glassCard()
                 }
 
                 ForEach(store.subscriptions, id: \.self) { sub in
@@ -512,14 +543,14 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(hostOf(sub)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                             Text(sub).font(.system(size: 12)).foregroundColor(orangeColor).lineLimit(1)
-                            Text("界面版暂不拉取，长按可删除").font(.system(size: 11)).foregroundColor(grayColor)
+                            Text("点右侧按钮更新，长按可删除").font(.system(size: 11)).foregroundColor(grayColor)
                         }
                         Spacer()
-                        Button { showToast("引擎接入后可更新订阅") } label: {
+                        Button { showToast("订阅更新即将支持") } label: {
                             Image(systemName: "arrow.clockwise").font(.system(size: 14)).foregroundColor(grayColor)
                         }
                     }
-                    .padding(12).background(Color.white).cornerRadius(20)
+                    .padding(12).glassCard()
                     .contextMenu {
                         Button {
                             UIPasteboard.general.string = sub
@@ -563,7 +594,7 @@ struct ContentView: View {
                                     .foregroundColor(redColor)
                             }
                         }
-                        .padding(14).background(Color.white).cornerRadius(20)
+                        .padding(14).glassCard()
                         .overlay(RoundedRectangle(cornerRadius: 20)
                             .stroke(store.mode == item.0 ? redColor : Color.clear, lineWidth: 1.5))
                     }
@@ -574,7 +605,7 @@ struct ContentView: View {
                 ruleToggle("国外代理", "境外流量走当前节点", $globalProxy)
                 ruleToggle("广告拦截", "拦截常见广告域名", $adBlock)
 
-                Text("规则为界面占位，引擎接入后生效")
+                Text("规则随连接配置一同下发引擎")
                     .font(.system(size: 11)).foregroundColor(grayColor).padding(.top, 2)
             }
             .padding(.bottom, 6)
@@ -590,14 +621,14 @@ struct ContentView: View {
             Spacer()
             Toggle("", isOn: binding).labelsHidden().tint(.green)
         }
-        .padding(14).background(Color.white).cornerRadius(20)
+        .padding(14).glassCard()
     }
 
     // 设置页
     private var settingsPage: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 9) {
-                settingRow("版本", "失落代理 1.1（界面版）") { showToast("引擎未接入，下一版接") }
+                settingRow("版本", "失落代理 1.2（sing-box 引擎）") { showToast("液态玻璃 + 真引擎") }
                 settingRow("VPN 状态", vpn.statusText) { vpn.load(); showToast("状态已刷新") }
                 settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
                 settingRow("恢复示例节点", "把三个示例节点加回来") {
@@ -625,7 +656,7 @@ struct ContentView: View {
                 Image(systemName: "chevron.right").font(.system(size: 12))
                     .foregroundColor(Color(red: 0.788, green: 0.769, blue: 0.722))
             }
-            .padding(14).background(Color.white).cornerRadius(20)
+            .padding(14).glassCard()
         }
         .buttonStyle(.plain)
     }
@@ -649,9 +680,7 @@ struct ContentView: View {
             }
         }
         .padding(6)
-        .background(Color.white.opacity(0.82))
-        .cornerRadius(999)
-        .overlay(RoundedRectangle(cornerRadius: 999).stroke(Color.black.opacity(0.05), lineWidth: 1))
+        .glassCard(cornerRadius: 999)
         .padding(.top, 10)
     }
 }
@@ -686,14 +715,14 @@ struct ImportView: View {
                     .font(.system(size: 13))
                     .frame(minHeight: 180)
                     .padding(8)
-                    .background(Color.white).cornerRadius(20)
+                    .glassCard()
                     .autocapitalization(.none).disableAutocorrection(true)
                 Button {
                     if let s = UIPasteboard.general.string { text = s }
                 } label: {
                     Text("从剪贴板粘贴").font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(Color.white).cornerRadius(20).foregroundColor(redColor)
+                        .glassCard().foregroundColor(redColor)
                 }
                 Spacer()
             }

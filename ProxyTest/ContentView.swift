@@ -67,7 +67,6 @@ final class VPNTester: ObservableObject {
                 let proto = NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = "com.shiluo.proxytest.tunnel"
                 proto.serverAddress = "127.0.0.1"
-                proto.localizedDescription = "代理测试"
                 m.protocolConfiguration = proto
                 m.localizedDescription = "代理测试"
                 m.isEnabled = true

@@ -10,7 +10,7 @@
 		DD0000000000000000000001 /* ProxyTestApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000011 /* ProxyTestApp.swift */; };
 		DD0000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000012 /* ContentView.swift */; };
 		DD0000000000000000000003 /* SingBoxConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000013 /* SingBoxConfig.swift */; };
-		DD0000000000000000000004 /* QRCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000014 /* QRCode.swift */; };
+		DD0000000000000000000094 /* QRCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000095 /* QRCode.swift */; };
 		DD0000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000014 /* Assets.xcassets */; };
 		EE0000000000000000000001 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000011 /* PacketTunnelProvider.swift */; };
 		EE0000000000000000000003 /* Libbox in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000000000000000000004 /* Libbox */; };
@@ -24,7 +24,7 @@
 		DD0000000000000000000011 /* ProxyTestApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyTestApp.swift; sourceTree = "<group>"; };
 		DD0000000000000000000012 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		DD0000000000000000000013 /* SingBoxConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingBoxConfig.swift; sourceTree = "<group>"; };
-		DD0000000000000000000014 /* QRCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCode.swift; sourceTree = "<group>"; };
+		DD0000000000000000000095 /* QRCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRCode.swift; sourceTree = "<group>"; };
 		DD0000000000000000000014 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		DD0000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		DD0000000000000000000016 /* ProxyTest.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ProxyTest.entitlements; sourceTree = "<group>"; };
@@ -86,7 +86,7 @@
 				DD0000000000000000000011 /* ProxyTestApp.swift */,
 				DD0000000000000000000012 /* ContentView.swift */,
 				DD0000000000000000000013 /* SingBoxConfig.swift */,
-				DD0000000000000000000014 /* QRCode.swift */,
+				DD0000000000000000000095 /* QRCode.swift */,
 				DD0000000000000000000014 /* Assets.xcassets */,
 				DD0000000000000000000015 /* Info.plist */,
 				DD0000000000000000000016 /* ProxyTest.entitlements */,
@@ -218,7 +218,7 @@
 				DD0000000000000000000001 /* ProxyTestApp.swift in Sources */,
 				DD0000000000000000000002 /* ContentView.swift in Sources */,
 				DD0000000000000000000003 /* SingBoxConfig.swift in Sources */,
-				DD0000000000000000000004 /* QRCode.swift in Sources */,
+				DD0000000000000000000094 /* QRCode.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

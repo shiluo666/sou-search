@@ -11,6 +11,7 @@ struct NodeItem: Codable, Identifiable, Equatable {
     var address: String
     var raw: String
     var recognized: Bool
+    var source: String? = nil // 来源订阅链接，手动导入为 nil
 }
 
 final class Store: ObservableObject {
@@ -83,22 +84,30 @@ final class Store: ObservableObject {
         d.set("", forKey: "selectedID"); saveNodes()
     }
 
-    /// 导入多行文本，返回提示语
-    func importText(_ text: String) -> String {
+    /// 导入多行文本，返回提示语。source 非空表示来自订阅拉取（只收已知协议、去重）
+    func importText(_ text: String, source: String? = nil) -> String {
         let lines = text.split(whereSeparator: { $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         guard !lines.isEmpty else { return "没有可导入的内容" }
-        var addedNodes = 0, addedSubs = 0, unknown = 0
+        var addedNodes = 0, addedSubs = 0, unknown = 0, dup = 0
         for line in lines {
             let lower = line.lowercased()
-            if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-                addSubscription(line); addedSubs += 1
+            if source == nil && (lower.hasPrefix("http://") || lower.hasPrefix("https://")) {
+                let existed = subscriptions.contains(line)
+                addSubscription(line)
+                if !existed { addedSubs += 1 } else { dup += 1 }
             } else {
-                let node = Store.parse(line)
+                if nodes.contains(where: { $0.raw == line && !$0.raw.isEmpty }) {
+                    dup += 1
+                    continue
+                }
+                var node = Store.parse(line)
+                if source != nil && !node.recognized { continue }
+                node.source = source
                 nodes.append(node); addedNodes += 1
                 if !node.recognized { unknown += 1 }
-                if selectedID.isEmpty { select(node) }
+                if selectedID.isEmpty || selected == nil { select(node) }
             }
         }
         saveNodes()
@@ -106,7 +115,57 @@ final class Store: ObservableObject {
         if addedNodes > 0 { parts.append("导入节点 \(addedNodes) 个") }
         if addedSubs > 0 { parts.append("添加订阅 \(addedSubs) 条") }
         if unknown > 0 { parts.append("其中 \(unknown) 条格式未识别，已原样保存") }
+        if dup > 0 { parts.append("\(dup) 条已存在，跳过") }
+        if parts.isEmpty { return "没有新的可导入内容" }
         return parts.joined(separator: "，")
+    }
+
+    /// 拉取订阅并刷新节点：删掉该订阅旧节点，导入新一批
+    func updateSubscription(_ sub: String) async -> String {
+        guard let url = URL(string: sub) else { return "订阅链接格式不对" }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        req.setValue("v2rayNG/1.8.5", forHTTPHeaderField: "User-Agent")
+        let body: String
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return "订阅更新失败：服务器返回 \(http.statusCode)"
+            }
+            guard let text = String(data: data, encoding: .utf8) else {
+                return "订阅更新失败：内容不是文本"
+            }
+            body = text
+        } catch {
+            return "订阅更新失败：\(error.localizedDescription)"
+        }
+        guard let decoded = Store.decodeSubscriptionBody(body) else {
+            return "订阅更新失败：没解析出节点（可能是 Clash 格式订阅，暂不支持）"
+        }
+        let oldSelectedRaw = selected?.raw
+        nodes.removeAll { $0.source == sub }
+        let msg = importText(decoded, source: sub)
+        // 选中节点还在就保持选中（按链接找回新 id）
+        if let raw = oldSelectedRaw, !raw.isEmpty,
+           let again = nodes.first(where: { $0.raw == raw }) {
+            select(again)
+        }
+        return "订阅已更新，\(msg)"
+    }
+
+    /// 订阅内容解码：明文多行链接，或整体 base64
+    static func decodeSubscriptionBody(_ body: String) -> String? {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") { return trimmed }
+        var b64 = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let text = String(data: data, encoding: .utf8),
+              text.contains("://") else { return nil }
+        return text
     }
 
     static func parse(_ raw: String) -> NodeItem {
@@ -324,6 +383,8 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showImport = false
     @State private var toast = ""
+    @State private var qrDisplay: QRDisplayItem?
+    @State private var updatingSub: String?
 
     var body: some View {
         ZStack {
@@ -361,6 +422,9 @@ struct ContentView: View {
             ImportView { text in
                 showToast(store.importText(text))
             }
+        }
+        .sheet(item: $qrDisplay) { item in
+            QRDisplayView(item: item)
         }
         .onChange(of: vpn.message) { msg in
             if !msg.isEmpty { showToast(msg) }
@@ -446,7 +510,7 @@ struct ContentView: View {
                 if filteredNodes.isEmpty {
                     VStack(spacing: 6) {
                         Text("还没有节点").font(.system(size: 14, weight: .semibold))
-                        Text("点右上角 + 粘贴节点链接导入").font(.system(size: 11)).foregroundColor(grayColor)
+                        Text("点右上角 + 粘贴、扫码或相册识别导入").font(.system(size: 11)).foregroundColor(grayColor)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 28)
                     .glassCard()
@@ -477,8 +541,10 @@ struct ContentView: View {
                         .foregroundColor(.primary).lineLimit(1)
                     Text("\(node.proto) · \(node.address)")
                         .font(.system(size: 12)).foregroundColor(orangeColor).lineLimit(1)
-                    Text(node.recognized ? "延迟 -- ms" : "格式未识别，已原样保存")
-                        .font(.system(size: 11)).foregroundColor(grayColor)
+                    Text(node.recognized
+                         ? (node.source.map { "来自订阅 · \(hostOf($0))" } ?? "延迟 -- ms")
+                         : "格式未识别，已原样保存")
+                        .font(.system(size: 11)).foregroundColor(grayColor).lineLimit(1)
                 }
                 Spacer()
                 if selected {
@@ -498,6 +564,9 @@ struct ContentView: View {
         .contextMenu {
             Button { store.select(node) } label: { Label("设为当前节点", systemImage: "checkmark") }
             if !node.raw.isEmpty {
+                Button {
+                    qrDisplay = QRDisplayItem(title: node.name, content: node.raw)
+                } label: { Label("显示二维码", systemImage: "qrcode") }
                 Button {
                     UIPasteboard.general.string = node.raw
                     showToast("节点链接已复制")
@@ -535,10 +604,36 @@ struct ContentView: View {
                 }
                 .padding(14).glassCard()
 
+                HStack(spacing: 9) {
+                    Button { showImport = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode.viewfinder").font(.system(size: 14))
+                            Text("扫码添加").font(.system(size: 13, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .glassCard().foregroundColor(redColor)
+                    }
+                    if !store.subscriptions.isEmpty {
+                        Button { updateAllSubs() } label: {
+                            HStack(spacing: 6) {
+                                if updatingSub != nil {
+                                    ProgressView().scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 14))
+                                }
+                                Text("全部更新").font(.system(size: 13, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .glassCard().foregroundColor(redColor)
+                        }
+                        .disabled(updatingSub != nil)
+                    }
+                }
+
                 if store.subscriptions.isEmpty {
                     VStack(spacing: 6) {
                         Text("还没有订阅").font(.system(size: 14, weight: .semibold))
-                        Text("添加后保存在本机，可手动更新")
+                        Text("粘贴或扫码添加，点更新拉取节点")
                             .font(.system(size: 11)).foregroundColor(grayColor)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 28)
@@ -554,22 +649,41 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(hostOf(sub)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                             Text(sub).font(.system(size: 12)).foregroundColor(orangeColor).lineLimit(1)
-                            Text("点右侧按钮更新，长按可删除").font(.system(size: 11)).foregroundColor(grayColor)
+                            Text("点卡片看二维码，点右侧按钮更新")
+                                .font(.system(size: 11)).foregroundColor(grayColor)
                         }
                         Spacer()
-                        Button { showToast("订阅更新即将支持") } label: {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 14)).foregroundColor(grayColor)
+                        Button {
+                            qrDisplay = QRDisplayItem(title: "订阅 · \(hostOf(sub))", content: sub)
+                        } label: {
+                            Image(systemName: "qrcode").font(.system(size: 16)).foregroundColor(grayColor)
                         }
+                        Button { updateSub(sub) } label: {
+                            if updatingSub == sub {
+                                ProgressView().scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "arrow.clockwise").font(.system(size: 14)).foregroundColor(grayColor)
+                            }
+                        }
+                        .disabled(updatingSub != nil)
                     }
                     .padding(12).glassCard()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        qrDisplay = QRDisplayItem(title: "订阅 · \(hostOf(sub))", content: sub)
+                    }
                     .contextMenu {
+                        Button { updateSub(sub) } label: { Label("更新订阅", systemImage: "arrow.clockwise") }
+                        Button {
+                            qrDisplay = QRDisplayItem(title: "订阅 · \(hostOf(sub))", content: sub)
+                        } label: { Label("显示二维码", systemImage: "qrcode") }
                         Button {
                             UIPasteboard.general.string = sub
                             showToast("订阅链接已复制")
                         } label: { Label("复制链接", systemImage: "doc.on.doc") }
                         Button(role: .destructive) {
                             store.deleteSubscription(sub)
-                            showToast("订阅已删除")
+                            showToast("订阅已删除（已导入的节点保留）")
                         } label: { Label("删除订阅", systemImage: "trash") }
                     }
                 }
@@ -580,6 +694,33 @@ struct ContentView: View {
 
     private func hostOf(_ s: String) -> String {
         URLComponents(string: s)?.host ?? "订阅"
+    }
+
+    private func updateSub(_ sub: String) {
+        guard updatingSub == nil else { return }
+        updatingSub = sub
+        Task {
+            let msg = await store.updateSubscription(sub)
+            await MainActor.run {
+                updatingSub = nil
+                showToast(msg)
+            }
+        }
+    }
+
+    private func updateAllSubs() {
+        guard updatingSub == nil, !store.subscriptions.isEmpty else { return }
+        updatingSub = "__all__"
+        Task {
+            var msgs: [String] = []
+            for sub in store.subscriptions {
+                msgs.append(await store.updateSubscription(sub))
+            }
+            await MainActor.run {
+                updatingSub = nil
+                showToast(msgs.joined(separator: "；"))
+            }
+        }
     }
 
     // 规则页
@@ -639,7 +780,7 @@ struct ContentView: View {
     private var settingsPage: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 9) {
-                settingRow("版本", "失落代理 1.2（sing-box 引擎）") { showToast("液态玻璃 + 真引擎") }
+                settingRow("版本", "失落代理 1.3（sing-box 引擎）") { showToast("扫码订阅 + 液态玻璃 + 真引擎") }
                 settingRow("VPN 状态", vpn.statusText) { vpn.load(); showToast("状态已刷新") }
                 settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
                 settingRow("恢复示例节点", "把三个示例节点加回来") {
@@ -701,6 +842,8 @@ struct ContentView: View {
 struct ImportView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var showScanner = false
+    @State private var hint = ""
     var onImport: (String) -> Void
 
     var body: some View {
@@ -719,9 +862,31 @@ struct ImportView: View {
                     }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(redColor)
                 }
-                Text("粘贴节点链接（hysteria2://、vless://、trojan://、ss:// 等）或订阅链接，一行一个。只保存在本机。")
+                Text("粘贴节点链接（hysteria2://、vless://、trojan://、ss:// 等）或订阅链接，一行一个；也可以扫二维码或从相册识别。只保存在本机。")
                     .font(.system(size: 11)).foregroundColor(grayColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 9) {
+                    Button { showScanner = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode.viewfinder").font(.system(size: 14))
+                            Text("扫码导入").font(.system(size: 13, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .glassCard().foregroundColor(redColor)
+                    }
+                    PhotoQRButton { codes in
+                        if codes.isEmpty {
+                            hint = "这张图里没识别到二维码，换一张清晰的试试"
+                        } else {
+                            onImport(codes.joined(separator: "\n"))
+                            dismiss()
+                        }
+                    }
+                }
+                if !hint.isEmpty {
+                    Text(hint).font(.system(size: 11)).foregroundColor(redColor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 TextEditor(text: $text)
                     .font(.system(size: 13))
                     .frame(minHeight: 180)
@@ -738,6 +903,12 @@ struct ImportView: View {
                 Spacer()
             }
             .padding(14)
+        }
+        .sheet(isPresented: $showScanner) {
+            QRScannerView { code in
+                onImport(code)
+                dismiss()
+            }
         }
     }
 }

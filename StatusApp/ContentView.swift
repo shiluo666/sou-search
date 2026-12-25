@@ -349,6 +349,8 @@ struct ContentView: View {
                 .tabItem { Label("搜索引擎", systemImage: "magnifyingglass") }
             SitesView(store: store)
                 .tabItem { Label("网站", systemImage: "server.rack") }
+            FuyaoView()
+                .tabItem { Label("扶摇", systemImage: "person.2.fill") }
         }
         .tint(blue)
         .preferredColorScheme(.light)
@@ -1177,5 +1179,232 @@ struct SitesView: View {
         case "公益机器人": return "公益机器人"
         default: return zh
         }
+    }
+}
+
+// MARK: 扶摇机场账户管理
+struct FuyaoData: Decodable {
+    struct Counts: Decodable { let total: Int; let free: Int; let paid: Int }
+    struct User: Decodable, Identifiable {
+        let id: Int; let email: String; let plan: String?
+        let transfer_enable: Double; let used: Double; let expired_at: Double
+        let banned: Bool; let remarks: String; let is_admin: Bool
+        let balance: Double; let created_at: Double
+    }
+    let counts: Counts; let users: [User]; let now: Double
+}
+struct FuyaoAdjustResult: Decodable { let ok: Bool; let error: String? }
+
+struct FuyaoView: View {
+    @AppStorage("fuyaoToken") private var token = ""
+    @State private var tokenInput = ""
+    @State private var data: FuyaoData?
+    @State private var errorText: String?
+    @State private var search = ""
+    @State private var selectedId: Int?
+    @State private var busy = false
+    @State private var showTokenCard = false
+
+    var filtered: [FuyaoData.User] {
+        let users = data?.users ?? []
+        if search.isEmpty { return users }
+        return users.filter { $0.email.localizedCaseInsensitiveContains(search)
+            || $0.remarks.localizedCaseInsensitiveContains(search) }
+    }
+
+    func signedURL(_ action: String, extra: String = "", query: String = "") -> URL? {
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data(token.utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)/\(action)\(extra)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        let q = query.isEmpty ? "" : "\(query)&"
+        return URL(string: "https://status.shiluo.net/api/fuyao-admin/\(action)?\(q)t=\(t)&s=\(sig)")
+    }
+    func load() async {
+        guard !token.isEmpty, let url = signedURL("list") else { return }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
+        guard let (d, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { errorText = "网络请求失败"; return }
+        if http.statusCode == 401 { errorText = "令牌不对，重新输入"; showTokenCard = true; return }
+        if let decoded = try? JSONDecoder().decode(FuyaoData.self, from: d) {
+            data = decoded; errorText = nil; showTokenCard = false
+        } else { errorText = "数据解析失败" }
+    }
+    func adjust(_ user: FuyaoData.User, gb: Int = 0, days: Int = 0, banned: Int = -1) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            let extra = "\(user.id),\(gb),\(days),\(banned)"
+            let query = "id=\(user.id)&gb=\(gb)&days=\(days)&banned=\(banned)"
+            if let url = signedURL("adjust", extra: extra, query: query) {
+                var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 20
+                if let (d, _) = try? await URLSession.shared.data(for: req),
+                   let r = try? JSONDecoder().decode(FuyaoAdjustResult.self, from: d), !r.ok {
+                    errorText = r.error ?? "操作失败"
+                }
+            }
+            await load()
+            busy = false
+        }
+    }
+    func dateText(_ ts: Double) -> String {
+        if ts <= 0 { return "无套餐" }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        let days = Int((ts - Date().timeIntervalSince1970) / 86400)
+        return "\(f.string(from: Date(timeIntervalSince1970: ts)))（\(days >= 0 ? "剩\(days)天" : "已过期")）"
+    }
+
+    var body: some View {
+        ZStack {
+            Background()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Layout.spacing) {
+                    PageHeader(title: "扶摇", allOK: data != nil, hasData: data != nil)
+                    if token.isEmpty || showTokenCard {
+                        GlassCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("管理令牌").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                Text("首次打开粘贴管理令牌，存在本机，后续自动连接。")
+                                    .font(.system(size: 13)).foregroundColor(muted)
+                                SecureField("粘贴令牌", text: $tokenInput)
+                                    .textFieldStyle(.roundedBorder)
+                                    .autocorrectionDisabled()
+                                Button("保存并连接") {
+                                    token = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Task { await load() }
+                                }.buttonStyle(.borderedProminent).tint(blue)
+                            }
+                        }
+                    }
+                    if let c = data?.counts {
+                        GlassCard {
+                            HStack(spacing: 0) {
+                                countCell("总注册", c.total, blue)
+                                countCell("已领免费", c.free, greenInk)
+                                countCell("付费", c.paid, purple)
+                            }
+                        }
+                    }
+                    if let errorText {
+                        Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                    }
+                    if data != nil {
+                        TextField("搜索邮箱 / 渠道备注", text: $search)
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                        GlassCard {
+                            VStack(spacing: 0) {
+                                HStack {
+                                    Text("用户列表").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                    Spacer()
+                                    Text("\(filtered.count) 人").font(.system(size: 13)).foregroundColor(muted)
+                                    Button("换令牌") { showTokenCard = true }
+                                        .font(.system(size: 13)).foregroundColor(blue)
+                                }.padding(.bottom, 6)
+                                ForEach(Array(filtered.enumerated()), id: \.element.id) { i, user in
+                                    userRow(user)
+                                    if selectedId == user.id { actionPanel(user) }
+                                    if i < filtered.count - 1 { Divider() }
+                                }
+                                if filtered.isEmpty {
+                                    Text("没有匹配的用户").foregroundColor(muted).padding(.vertical, 9)
+                                }
+                            }
+                        }
+                    } else if !token.isEmpty && !showTokenCard {
+                        Text("加载中…").foregroundColor(muted)
+                    }
+                }.padding(.horizontal, Layout.page)
+                .padding(.vertical, Layout.page)
+            }.refreshable { await load() }
+        }
+        .task { await load() }
+    }
+
+    func countCell(_ title: String, _ value: Int, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text("\(value)").font(.system(size: 28, weight: .bold)).foregroundColor(color).monospacedDigit()
+            Text(title).font(.system(size: 12)).foregroundColor(muted)
+        }.frame(maxWidth: .infinity)
+    }
+
+    func userRow(_ user: FuyaoData.User) -> some View {
+        Button {
+            selectedId = selectedId == user.id ? nil : user.id
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Dot(ok: !user.banned && user.expired_at > Date().timeIntervalSince1970)
+                    Text(user.email).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                        .lineLimit(1)
+                    if user.is_admin { badge("管理员", purple) }
+                    if user.banned { badge("已禁用", .red) }
+                    Spacer()
+                    Text(user.plan ?? "未购套餐").font(.system(size: 12)).foregroundColor(muted)
+                }
+                HStack(spacing: 8) {
+                    QuotaBar(used: user.used, quota: user.transfer_enable, color: blue)
+                    Text("\(fmt(user.used)) / \(fmt(user.transfer_enable))")
+                        .font(.system(size: 11)).foregroundColor(muted).monospacedDigit()
+                        .frame(width: 118, alignment: .trailing)
+                }
+                HStack(spacing: 6) {
+                    Text("到期 \(dateText(user.expired_at))").font(.system(size: 12)).foregroundColor(muted)
+                    if !user.remarks.isEmpty {
+                        Text(user.remarks).font(.system(size: 11)).foregroundColor(muted).lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: selectedId == user.id ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11)).foregroundColor(muted)
+                }
+            }.padding(.vertical, 9)
+        }.buttonStyle(.plain)
+    }
+
+    func badge(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.system(size: 10, weight: .semibold)).foregroundColor(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14)).clipShape(Capsule())
+    }
+
+    func actionPanel(_ user: FuyaoData.User) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("流量").font(.system(size: 13, weight: .semibold)).foregroundColor(ink)
+                    .frame(width: 36, alignment: .leading)
+                adjustButton("+10G") { adjust(user, gb: 10) }
+                adjustButton("+1G") { adjust(user, gb: 1) }
+                adjustButton("-1G") { adjust(user, gb: -1) }
+                adjustButton("-10G") { adjust(user, gb: -10) }
+            }
+            HStack(spacing: 8) {
+                Text("天数").font(.system(size: 13, weight: .semibold)).foregroundColor(ink)
+                    .frame(width: 36, alignment: .leading)
+                adjustButton("+30天") { adjust(user, days: 30) }
+                adjustButton("+7天") { adjust(user, days: 7) }
+                adjustButton("-7天") { adjust(user, days: -7) }
+                adjustButton("-30天") { adjust(user, days: -30) }
+            }
+            if !user.is_admin {
+                Button(user.banned ? "启用账号" : "禁用账号") {
+                    adjust(user, banned: user.banned ? 0 : 1)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(user.banned ? greenInk : .red)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background((user.banned ? green : Color.red).opacity(0.14))
+                .clipShape(Capsule())
+            }
+            if busy { Text("操作中…").font(.system(size: 12)).foregroundColor(muted) }
+        }
+        .padding(.vertical, 8)
+    }
+
+    func adjustButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(blue.opacity(0.12)).clipShape(Capsule())
+            .disabled(busy)
     }
 }

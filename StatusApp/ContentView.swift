@@ -120,18 +120,29 @@ final class Store: ObservableObject {
         return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0) + (nx?.tx ?? 0) + (nx?.rx ?? 0)
     }
 
+    // 灵动岛残留修复: 启动/新建前清掉所有旧 activity, 设 staleDate 兜底过期
+    func endAllActivities() async {
+        for a in Activity<StatusAttributes>.activities {
+            await a.end(nil, dismissalPolicy: .immediate)
+        }
+        activity = nil
+    }
     func toggleLive() {
         if liveOn {
             liveOn = false
-            Task { await activity?.end(nil, dismissalPolicy: .immediate); activity = nil }
+            Task { await endAllActivities() }
         } else {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-            let state = currentState()
-            do {
-                activity = try Activity.request(attributes: StatusAttributes(title: "失落监控"),
-                                                content: .init(state: state, staleDate: nil))
-                liveOn = true
-            } catch { liveOn = false }
+            Task {
+                await endAllActivities()  // 清残留旧岛, 防叠多个
+                do {
+                    activity = try Activity.request(
+                        attributes: StatusAttributes(title: "失落监控"),
+                        content: .init(state: currentState(),
+                                       staleDate: Date().addingTimeInterval(600)))
+                    liveOn = true
+                } catch { liveOn = false }
+            }
         }
     }
     func currentState() -> StatusAttributes.ContentState {
@@ -144,6 +155,14 @@ final class Store: ObservableObject {
     }
 
     func start() {
+        // 上次 App 被杀残留的岛: 启动时清掉, liveOn 与真实状态对齐
+        Task {
+            let existing = Activity<StatusAttributes>.activities
+            if !existing.isEmpty && activity == nil {
+                for a in existing { await a.end(nil, dismissalPolicy: .immediate) }
+            }
+            liveOn = activity != nil
+        }
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -195,7 +214,7 @@ final class Store: ObservableObject {
             }
             if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
-                await activity.update(.init(state: currentState(), staleDate: nil))
+                await activity.update(.init(state: currentState(), staleDate: Date().addingTimeInterval(600)))
             }
         }
     }
@@ -1220,15 +1239,37 @@ struct FuyaoView: View {
         let q = query.isEmpty ? "" : "\(query)&"
         return URL(string: "https://status.shiluo.net/api/fuyao-admin/\(action)?\(q)t=\(t)&s=\(sig)")
     }
+    @State private var loading = false
     func load() async {
-        guard !token.isEmpty, let url = signedURL("list") else { return }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
-        guard let (d, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse else { errorText = "网络请求失败"; return }
-        if http.statusCode == 401 { errorText = "令牌不对，重新输入"; showTokenCard = true; return }
-        if let decoded = try? JSONDecoder().decode(FuyaoData.self, from: d) {
-            data = decoded; errorText = nil; showTokenCard = false
-        } else { errorText = "数据解析失败" }
+        let tok = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tok != token { token = tok }
+        guard !tok.isEmpty, !loading else { return }
+        loading = true
+        defer { loading = false }
+        var lastError = "网络请求失败，下拉重试"
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
+            guard let url = signedURL("list") else { return }
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.9.1", forHTTPHeaderField: "User-Agent")
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { lastError = "网络请求失败，下拉重试"; continue }
+                if http.statusCode == 401 { errorText = "令牌不对，重新输入"; showTokenCard = true; return }
+                if http.statusCode == 403 { lastError = "被防护拦截（403），稍后下拉重试"; continue }
+                if http.statusCode >= 500 { lastError = "服务器繁忙（\(http.statusCode)），下拉重试"; continue }
+                if let decoded = try? JSONDecoder().decode(FuyaoData.self, from: d) {
+                    data = decoded; errorText = nil; showTokenCard = false; return
+                }
+                lastError = "数据解析失败，下拉重试"
+            } catch let e as URLError where e.code == .timedOut {
+                lastError = "请求超时，网络慢，下拉重试"
+            } catch {
+                lastError = "网络请求失败，下拉重试"
+            }
+        }
+        // 已有旧数据时不刷红字吓人，只在完全没数据时报错
+        if data == nil { errorText = lastError }
     }
     func adjust(_ user: FuyaoData.User, gb: Int = 0, days: Int = 0, banned: Int = -1) {
         guard !busy else { return }
@@ -1237,7 +1278,8 @@ struct FuyaoView: View {
             let extra = "\(user.id),\(gb),\(days),\(banned)"
             let query = "id=\(user.id)&gb=\(gb)&days=\(days)&banned=\(banned)"
             if let url = signedURL("adjust", extra: extra, query: query) {
-                var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 20
+                var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+                req.setValue("StatusApp/1.9.1", forHTTPHeaderField: "User-Agent")
                 if let (d, _) = try? await URLSession.shared.data(for: req),
                    let r = try? JSONDecoder().decode(FuyaoAdjustResult.self, from: d), !r.ok {
                     errorText = r.error ?? "操作失败"

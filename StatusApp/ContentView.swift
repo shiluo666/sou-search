@@ -432,6 +432,7 @@ struct OverviewView: View {
                     tokyoCard
                     trafficEntry
                     restockEntry
+                    ExpiryListView()
                     botCard
                     GlassCard {
                         HStack {
@@ -457,6 +458,7 @@ struct OverviewView: View {
                                 .labelsHidden().tint(blue)
                         }
                     }
+                    BarkSettingsView()
                     Text(store.lastOK.map { "实时更新 · 每1秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接…")
                         .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
                 }.padding(.horizontal, Layout.page)
@@ -1295,7 +1297,7 @@ struct FuyaoView: View {
             if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
             guard let url = signedURL("list") else { return }
             var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-            req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
+            req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
             do {
                 let (d, resp) = try await URLSession.shared.data(for: req)
                 guard let http = resp as? HTTPURLResponse else { lastError = "网络请求失败，下拉重试"; continue }
@@ -1323,7 +1325,7 @@ struct FuyaoView: View {
             let query = "id=\(user.id)&gb=\(gb)&days=\(days)&banned=\(banned)"
             if let url = signedURL("adjust", extra: extra, query: query) {
                 var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-                req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
+                req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
                 if let (d, _) = try? await URLSession.shared.data(for: req),
                    let r = try? JSONDecoder().decode(FuyaoAdjustResult.self, from: d), !r.ok {
                     errorText = r.error ?? "操作失败"
@@ -1502,23 +1504,153 @@ struct FuyaoView: View {
 }
 
 // MARK: 扶摇推广代理管理
+// 容错解码：后端若把布尔发成 0/1、数字发成浮点/字符串、字段缺失或为 null，
+// 不能让整个代理列表解码失败只剩「加载中」。缺失字段给默认值，ok=false 时带 error。
+extension KeyedDecodingContainer {
+    func flexBool(_ key: Key) -> Bool {
+        if let v = try? decode(Bool.self, forKey: key) { return v }
+        if let v = try? decode(Int.self, forKey: key) { return v != 0 }
+        if let v = try? decode(String.self, forKey: key) {
+            return v == "1" || v.lowercased() == "true"
+        }
+        return false
+    }
+    func flexInt(_ key: Key) -> Int {
+        if let v = try? decode(Int.self, forKey: key) { return v }
+        if let v = try? decode(Double.self, forKey: key) { return Int(v) }
+        if let v = try? decode(String.self, forKey: key) { return Int(v) ?? 0 }
+        return 0
+    }
+    func flexDouble(_ key: Key) -> Double {
+        if let v = try? decode(Double.self, forKey: key) { return v }
+        if let v = try? decode(String.self, forKey: key) { return Double(v) ?? 0 }
+        return 0
+    }
+    func flexString(_ key: Key) -> String {
+        if let v = try? decode(String.self, forKey: key) { return v }
+        if let v = try? decode(Int.self, forKey: key) { return String(v) }
+        return ""
+    }
+    func flexOptInt(_ key: Key) -> Int? {
+        guard contains(key), !((try? decodeNil(forKey: key)) ?? true) else { return nil }
+        return flexInt(key)
+    }
+    func flexOptString(_ key: Key) -> String? {
+        guard contains(key), !((try? decodeNil(forKey: key)) ?? true) else { return nil }
+        let v = flexString(key)
+        return v.isEmpty ? nil : v
+    }
+}
 struct FuyaoAgentsData: Decodable {
-    struct Coupon: Decodable { let id: Int; let code: String; let name: String; let show: Bool
-        let limit_use: Int?; let used: Int; let ended_at: Double; let status: String }
-    struct Suspicious: Decodable, Identifiable { let order_id: Int; let email: String
-        let reasons: [String]; let paid_at: Double; var id: Int { order_id } }
-    struct Commission: Decodable { let paid_users: Int; let orders: Int; let total_paid_cents: Int
+    struct Coupon: Decodable {
+        let id: Int; let code: String; let name: String; let show: Bool
+        let limit_use: Int?; let used: Int; let ended_at: Double; let status: String
+        enum CodingKeys: String, CodingKey { case id, code, name, show, limit_use, used, ended_at, status }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.flexInt(.id); code = c.flexString(.code); name = c.flexString(.name)
+            show = c.flexBool(.show); limit_use = c.flexOptInt(.limit_use)
+            used = c.flexInt(.used); ended_at = c.flexDouble(.ended_at)
+            let st = c.flexString(.status)
+            status = st.isEmpty ? (show ? "启用中" : "已停用") : st
+        }
+    }
+    struct Suspicious: Decodable, Identifiable {
+        let order_id: Int; let email: String; let reasons: [String]; let paid_at: Double
+        var id: Int { order_id }
+        enum CodingKeys: String, CodingKey { case order_id, email, reasons, paid_at }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            order_id = c.flexInt(.order_id); email = c.flexString(.email)
+            reasons = (try? c.decode([String].self, forKey: .reasons)) ?? []
+            paid_at = c.flexDouble(.paid_at)
+        }
+    }
+    struct Commission: Decodable {
+        let paid_users: Int; let orders: Int; let total_paid_cents: Int
         let pending_cents: Int; let settled_cents: Int; let withdrawn_cents: Int
         let withdrawable_cents: Int; let can_withdraw: Bool; let tier: String; let rate: Int?
-        let balance_only_cents: Int?; let suspicious: [Suspicious]? }
-    struct Agent: Decodable, Identifiable { let id: Int; let name: String; let remark: String
+        let balance_only_cents: Int?; let suspicious: [Suspicious]?
+        enum CodingKeys: String, CodingKey {
+            case paid_users, orders, total_paid_cents, pending_cents, settled_cents
+            case withdrawn_cents, withdrawable_cents, can_withdraw, tier, rate
+            case balance_only_cents, suspicious
+        }
+        init() {
+            paid_users = 0; orders = 0; total_paid_cents = 0; pending_cents = 0
+            settled_cents = 0; withdrawn_cents = 0; withdrawable_cents = 0
+            can_withdraw = false; tier = "30%"; rate = nil
+            balance_only_cents = nil; suspicious = nil
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            paid_users = c.flexInt(.paid_users); orders = c.flexInt(.orders)
+            total_paid_cents = c.flexInt(.total_paid_cents)
+            pending_cents = c.flexInt(.pending_cents)
+            settled_cents = c.flexInt(.settled_cents)
+            withdrawn_cents = c.flexInt(.withdrawn_cents)
+            withdrawable_cents = c.flexInt(.withdrawable_cents)
+            can_withdraw = c.flexBool(.can_withdraw)
+            let t = c.flexString(.tier); tier = t.isEmpty ? "30%" : t
+            rate = c.flexOptInt(.rate)
+            balance_only_cents = c.flexOptInt(.balance_only_cents)
+            suspicious = try? c.decode([Suspicious].self, forKey: .suspicious)
+        }
+    }
+    struct Agent: Decodable, Identifiable {
+        let id: Int; let name: String; let remark: String
         let invite_code: String; let invite_email: String?; let invite_link: String
         let enabled: Bool; let source: String?; let frozen: Int?
-        let coupon: Coupon?; let commission: Commission }
-    struct Overview: Decodable { let pending_cents: Int; let withdrawable_cents: Int; let withdrawn_cents: Int }
-    let ok: Bool; let agents: [Agent]; let orphan_coupons: [Coupon]; let overview: Overview
+        let coupon: Coupon?; let commission: Commission
+        enum CodingKeys: String, CodingKey {
+            case id, name, remark, invite_code, invite_email, invite_link
+            case enabled, source, frozen, coupon, commission
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.flexInt(.id); name = c.flexString(.name); remark = c.flexString(.remark)
+            invite_code = c.flexString(.invite_code)
+            invite_email = c.flexOptString(.invite_email)
+            invite_link = c.flexString(.invite_link)
+            // enabled 缺失时默认启用，避免把正常代理误显示停用；后端明确发 0/false 才停用
+            enabled = c.contains(.enabled) ? c.flexBool(.enabled) : true
+            source = c.flexOptString(.source); frozen = c.flexOptInt(.frozen)
+            coupon = try? c.decode(Coupon.self, forKey: .coupon)
+            commission = (try? c.decode(Commission.self, forKey: .commission)) ?? Commission()
+        }
+    }
+    struct Overview: Decodable {
+        let pending_cents: Int; let withdrawable_cents: Int; let withdrawn_cents: Int
+        enum CodingKeys: String, CodingKey { case pending_cents, withdrawable_cents, withdrawn_cents }
+        init() { pending_cents = 0; withdrawable_cents = 0; withdrawn_cents = 0 }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            pending_cents = c.flexInt(.pending_cents)
+            withdrawable_cents = c.flexInt(.withdrawable_cents)
+            withdrawn_cents = c.flexInt(.withdrawn_cents)
+        }
+    }
+    let ok: Bool; let error: String?
+    let agents: [Agent]; let orphan_coupons: [Coupon]; let overview: Overview
+    enum CodingKeys: String, CodingKey { case ok, error, agents, orphan_coupons, overview }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.contains(.ok) ? c.flexBool(.ok) : true
+        error = c.flexOptString(.error)
+        agents = (try? c.decode([Agent].self, forKey: .agents)) ?? []
+        orphan_coupons = (try? c.decode([Coupon].self, forKey: .orphan_coupons)) ?? []
+        overview = (try? c.decode(Overview.self, forKey: .overview)) ?? Overview()
+    }
 }
-struct FuyaoOpResult: Decodable { let ok: Bool; let error: String? }
+struct FuyaoOpResult: Decodable {
+    let ok: Bool; let error: String?
+    enum CodingKeys: String, CodingKey { case ok, error, message }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.contains(.ok) ? c.flexBool(.ok) : false
+        error = c.flexOptString(.error) ?? c.flexOptString(.message)
+    }
+}
 
 struct FuyaoAgentsView: View {
     let session: String
@@ -1530,12 +1662,7 @@ struct FuyaoAgentsView: View {
     @State private var detail: FuyaoAgentsData.Agent?
     @State private var confirmText: String?
     @State private var confirmAction: (() -> Void)?
-    @AppStorage("barkNode") private var barkNode = true
-    @AppStorage("barkOrder") private var barkOrder = true
-    @AppStorage("barkWithdraw") private var barkWithdraw = true
-    @AppStorage("barkCoupon") private var barkCoupon = true
-    @AppStorage("barkExpiry") private var barkExpiry = true
-    @AppStorage("barkRestock") private var barkRestock = true
+    @State private var loading = false
 
     func yuan(_ cents: Int) -> String { String(format: "¥%.2f", Double(cents) / 100) }
     func signedURL(_ path: String, params: [String: String] = [:]) -> URL? {
@@ -1550,25 +1677,73 @@ struct FuyaoAgentsView: View {
         return comps.url
     }
     func load() async {
-        guard let url = signedURL("/agents") else { return }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-        req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
-        do {
-            let (d, resp) = try await URLSession.shared.data(for: req)
-            if (resp as? HTTPURLResponse)?.statusCode == 401 { errorText = "登录失效，回账户页重新输入管理密码"; return }
-            data = try JSONDecoder().decode(FuyaoAgentsData.self, from: d); errorText = nil
-        } catch { if data == nil { errorText = "代理数据加载失败，下拉重试" } }
+        // 没登录时别拿空密钥签名去请求（必 401 还看不出原因），直接说清
+        guard !session.isEmpty || !legacyToken.isEmpty else {
+            if data == nil { errorText = "还没登录：先在账户页输入管理密码登录，再回代理页" }
+            return
+        }
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        var lastError = "代理数据加载失败，下拉重试"
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
+            guard let url = signedURL("/agents") else { lastError = "请求地址生成失败"; break }
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 {
+                    if data == nil { errorText = "登录失效（401），回账户页重新输入管理密码" }
+                    return
+                }
+                if code == 403 { lastError = "被防护拦截（403），稍后下拉重试"; continue }
+                if code >= 500 { lastError = "服务器繁忙（\(code)），下拉重试"; continue }
+                do {
+                    let decoded = try JSONDecoder().decode(FuyaoAgentsData.self, from: d)
+                    if !decoded.ok {
+                        lastError = decoded.error ?? "后端返回失败（HTTP \(code)）"
+                        break
+                    }
+                    data = decoded; errorText = nil; return
+                } catch {
+                    // 带上状态码和解码细节，方便定位是哪个字段对不上，不再只报笼统失败
+                    let detail = String("\(error)".prefix(160))
+                    lastError = "代理数据解析失败（HTTP \(code)）：\(detail)"
+                    break
+                }
+            } catch let e as URLError where e.code == .timedOut {
+                lastError = "请求超时，网络慢，下拉重试"
+            } catch {
+                lastError = "网络请求失败：\(error.localizedDescription)，下拉重试"
+            }
+        }
+        if data == nil { errorText = lastError }
     }
     func op(_ path: String, _ params: [String: String]) {
+        guard !session.isEmpty || !legacyToken.isEmpty else {
+            errorText = "还没登录：先在账户页输入管理密码登录"; return
+        }
         guard !busy, let url = signedURL(path, params: params) else { return }
         busy = true
         Task {
-            var req = URLRequest(url: url); req.timeoutInterval = 30
-            if let (d, _) = try? await URLSession.shared.data(for: req),
-               let r = try? JSONDecoder().decode(FuyaoOpResult.self, from: d), !r.ok {
-                errorText = r.error ?? "操作失败"
+            var opError: String?
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 { opError = "登录失效（401），回账户页重新输入管理密码" }
+                else if let r = try? JSONDecoder().decode(FuyaoOpResult.self, from: d) {
+                    if !r.ok { opError = r.error ?? "操作失败（HTTP \(code)）" }
+                } else { opError = "操作结果解析失败（HTTP \(code)）" }
+            } catch {
+                opError = "操作请求失败：\(error.localizedDescription)"
             }
-            await load(); busy = false
+            await load()
+            if let opError { errorText = opError }
+            busy = false
         }
     }
     func confirm(_ text: String, _ action: @escaping () -> Void) {
@@ -1577,28 +1752,6 @@ struct FuyaoAgentsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.spacing) {
-            ExpiryListView()
-            GlassCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Bark 通知").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
-                    Text("Key 已存后端，App 里不用填。告警与 Telegram 并行推送。")
-                        .font(.system(size: 12)).foregroundColor(muted)
-                    Toggle("节点/网站故障", isOn: $barkNode)
-                    Toggle("扶摇新订单待确认", isOn: $barkOrder)
-                    Toggle("代理提现申请", isOn: $barkWithdraw)
-                    Toggle("优惠码用完", isOn: $barkCoupon)
-                    Toggle("机器/域名到期", isOn: $barkExpiry)
-                    HStack(spacing: 10) {
-                        Button("保存分类开关") {
-                            op("/bark-save", ["node": barkNode ? "1" : "0", "order": barkOrder ? "1" : "0",
-                                "withdraw": barkWithdraw ? "1" : "0", "coupon": barkCoupon ? "1" : "0",
-                                "expiry": barkExpiry ? "1" : "0"])
-                        }.font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
-                        Button("发送测试通知") { op("/bark-test", [:]) }
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(greenInk)
-                    }
-                }.font(.system(size: 14))
-            }
             if let ov = data?.overview {
                 GlassCard {
                     HStack(spacing: 0) {
@@ -1607,8 +1760,12 @@ struct FuyaoAgentsView: View {
                         cell("已提现", yuan(ov.withdrawn_cents), blue)
                     }
                 }
+            } else if loading {
+                GlassCard {
+                    Text("佣金总览加载中…").font(.system(size: 14)).foregroundColor(muted)
+                }
             }
-            if let errorText {
+            if let errorText, data != nil {
                 Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
             }
             GlassCard {
@@ -1616,6 +1773,7 @@ struct FuyaoAgentsView: View {
                     HStack {
                         Text("推广代理").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
                         Spacer()
+                        if busy { Text("操作中…").font(.system(size: 12)).foregroundColor(muted) }
                         Button("新建代理") { showCreate = true }
                             .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
                     }.padding(.bottom, 6)
@@ -1626,26 +1784,22 @@ struct FuyaoAgentsView: View {
                     if data != nil && (data?.agents.isEmpty ?? false) {
                         Text("还没有代理，点右上角新建").foregroundColor(muted).padding(.vertical, 9)
                     }
-                    if data == nil { Text("加载中…").foregroundColor(muted).padding(.vertical, 9) }
-                }
-            }
-            if let orphans = data?.orphan_coupons, !orphans.isEmpty {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("未绑定代理的优惠码").font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
-                        ForEach(orphans, id: \.id) { cp in
-                            HStack {
-                                Text(cp.code).font(.system(size: 13, weight: .semibold)).foregroundColor(ink)
-                                Spacer()
-                                Text("\(cp.used)/\(cp.limit_use ?? 0) · \(cp.status)")
-                                    .font(.system(size: 12)).foregroundColor(muted)
-                            }
+                    if data == nil {
+                        if loading {
+                            Text("加载中…").foregroundColor(muted).padding(.vertical, 9)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(errorText ?? "代理列表还没加载")
+                                    .font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                                Button("重新加载") { Task { await load() } }
+                                    .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9)
                         }
                     }
                 }
             }
         }
-        .task { await load() }
+        .task(id: session + "|" + legacyToken) { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $showCreate) {
             FuyaoAgentCreateView { params in
@@ -1912,43 +2066,188 @@ struct ExpiryData: Decodable {
 struct ExpiryListView: View {
     @State private var items: [ExpiryData.Item] = []
     @State private var loaded = false
+    @State private var expanded = false
+    @State private var errorText: String?
+
+    func load() async {
+        guard let url = URL(string: "https://status.shiluo.net/api/tasks") else { return }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
+        req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else { errorText = "到期清单加载失败（HTTP \(code)）"; loaded = true; return }
+            let decoded = try JSONDecoder().decode(ExpiryData.self, from: d)
+            items = (decoded.expiry_items ?? []).sorted {
+                ($0.displayDays ?? 9999) < ($1.displayDays ?? 9999)
+            }
+            errorText = nil
+        } catch {
+            errorText = "到期清单加载失败：\(error.localizedDescription)"
+        }
+        loaded = true
+    }
+
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 6) {
-                Text("到期清单").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("到期清单").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Spacer()
+                        if loaded && !items.isEmpty {
+                            Text("共 \(items.count) 项").font(.system(size: 12)).foregroundColor(muted)
+                        }
+                        Text(expanded ? "收起" : "展开")
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(blue)
+                    }
+                }.buttonStyle(.plain)
                 if !loaded {
                     Text("加载中…").foregroundColor(muted).font(.system(size: 13))
+                } else if let errorText {
+                    HStack(spacing: 10) {
+                        Text(errorText).foregroundColor(.red).font(.system(size: 13, weight: .semibold))
+                        Button("重试") { Task { loaded = false; await load() } }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                    }
                 } else if items.isEmpty {
                     Text("暂无到期数据").foregroundColor(muted).font(.system(size: 13))
+                } else if expanded {
+                    ForEach(items) { item in itemRow(item) }
                 } else {
-                    ForEach(items) { item in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.displayName).font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(ink).lineLimit(1)
-                                Text(item.displayDate + ((item.auto_renew ?? false) ? " · 自动续费" : " · 手动续费"))
-                                    .font(.system(size: 12)).foregroundColor(muted)
-                            }
-                            Spacer()
-                            if let d = item.displayDays {
-                                Text(d < 0 ? "已过期 \(-d) 天" : "剩 \(d) 天")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor((item.urgent ?? (d <= 30)) ? .red : muted)
-                            }
-                        }.padding(.vertical, 4)
+                    // 默认折叠：只露最近到期的一项，其余点展开看全清单
+                    if let nearest = items.first { itemRow(nearest) }
+                    if items.count > 1 {
+                        Button("展开看全部 \(items.count) 项") {
+                            withAnimation(.easeInOut(duration: 0.2)) { expanded = true }
+                        }.font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
                     }
                 }
             }
         }
-        .task {
-            if let url = URL(string: "https://status.shiluo.net/api/tasks"),
-               let (d, _) = try? await URLSession.shared.data(from: url),
-               let decoded = try? JSONDecoder().decode(ExpiryData.self, from: d) {
-                items = (decoded.expiry_items ?? []).sorted {
-                    ($0.displayDays ?? 9999) < ($1.displayDays ?? 9999)
-                }
+        .task { await load() }
+    }
+
+    func itemRow(_ item: ExpiryData.Item) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayName).font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(ink).lineLimit(1)
+                Text(item.displayDate + ((item.auto_renew ?? false) ? " · 自动续费" : " · 手动续费"))
+                    .font(.system(size: 12)).foregroundColor(muted)
             }
-            loaded = true
+            Spacer()
+            if let d = item.displayDays {
+                Text(d < 0 ? "已过期 \(-d) 天" : "剩 \(d) 天")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor((item.urgent ?? (d <= 30)) ? .red : muted)
+            }
+        }.padding(.vertical, 4)
+    }
+}
+
+// MARK: Bark 通知设置（总览页底部折叠卡，灵动岛开关下面；不占代理页）
+// 保存/测试走与代理页相同的签名请求，会话从本机保存的扶摇登录态读取。
+struct BarkSettingsView: View {
+    @AppStorage("fuyaoToken") private var token = ""
+    @AppStorage("fuyaoSession") private var session = ""
+    @AppStorage("barkNode") private var barkNode = true
+    @AppStorage("barkOrder") private var barkOrder = true
+    @AppStorage("barkWithdraw") private var barkWithdraw = true
+    @AppStorage("barkCoupon") private var barkCoupon = true
+    @AppStorage("barkExpiry") private var barkExpiry = true
+    @State private var expanded = false
+    @State private var busy = false
+    @State private var statusText: String?
+    @State private var statusIsError = false
+
+    var onCount: Int {
+        [barkNode, barkOrder, barkWithdraw, barkCoupon, barkExpiry].filter { $0 }.count
+    }
+
+    func signedURL(_ path: String, params: [String: String] = [:]) -> URL? {
+        let canon = params.keys.sorted().map { "\($0)=\(params[$0]!)" }.joined(separator: "&")
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? token : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(path)\(canon)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        var comps = URLComponents(string: "https://status.shiluo.net/api/fuyao-admin\(path)")!
+        comps.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+            + [URLQueryItem(name: "t", value: t), URLQueryItem(name: "s", value: sig)]
+        return comps.url
+    }
+    func op(_ path: String, _ params: [String: String], okText: String) {
+        guard !session.isEmpty || !token.isEmpty else {
+            statusText = "还没登录：先去扶摇页输入管理密码登录，再回来保存"
+            statusIsError = true; return
+        }
+        guard !busy, let url = signedURL(path, params: params) else { return }
+        busy = true; statusText = nil
+        Task {
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.1", forHTTPHeaderField: "User-Agent")
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 {
+                    statusText = "登录失效（401），去扶摇页重新输入管理密码"; statusIsError = true
+                } else if let r = try? JSONDecoder().decode(FuyaoOpResult.self, from: d) {
+                    statusText = r.ok ? okText : (r.error ?? "操作失败（HTTP \(code)）")
+                    statusIsError = !r.ok
+                } else {
+                    statusText = "操作结果解析失败（HTTP \(code)）"; statusIsError = true
+                }
+            } catch {
+                statusText = "请求失败：\(error.localizedDescription)"; statusIsError = true
+            }
+            busy = false
+        }
+    }
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("🔔 Bark 通知").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Spacer()
+                        Text("已开 \(onCount)/5").font(.system(size: 12)).foregroundColor(muted)
+                        Text(expanded ? "收起" : "展开")
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(blue)
+                    }
+                }.buttonStyle(.plain)
+                if expanded {
+                    Text("Key 已存后端，App 里不用填。告警与 Telegram 并行推送。")
+                        .font(.system(size: 12)).foregroundColor(muted)
+                    Toggle("节点/网站故障", isOn: $barkNode)
+                    Toggle("扶摇新订单待确认", isOn: $barkOrder)
+                    Toggle("代理提现申请", isOn: $barkWithdraw)
+                    Toggle("优惠码用完", isOn: $barkCoupon)
+                    Toggle("机器/域名到期", isOn: $barkExpiry)
+                    HStack(spacing: 10) {
+                        Button("保存分类开关") {
+                            op("/bark-save", ["node": barkNode ? "1" : "0", "order": barkOrder ? "1" : "0",
+                                "withdraw": barkWithdraw ? "1" : "0", "coupon": barkCoupon ? "1" : "0",
+                                "expiry": barkExpiry ? "1" : "0"], okText: "已保存")
+                        }.font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        Button("发送测试通知") { op("/bark-test", [:], okText: "测试通知已发送，看手机 Bark") }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(greenInk)
+                        if busy { Text("处理中…").font(.system(size: 12)).foregroundColor(muted) }
+                    }
+                    if let statusText {
+                        Text(statusText).font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(statusIsError ? .red : greenInk)
+                    }
+                }
+            }.font(.system(size: 14))
         }
     }
 }

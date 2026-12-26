@@ -52,19 +52,6 @@ struct SouStats: Decodable {
     let updated_at: Double; let hour: Bucket; let today: Bucket
     let rate_per_min: Double; let series60: [Int]; let entries: Entries
 }
-struct Restock: Decodable {
-    struct Item: Decodable, Identifiable {
-        var id: Int
-        let name: String; let price: String; let stock: Int; let in_stock: Bool
-    }
-    struct Product: Decodable, Identifiable {
-        var id: String { key }
-        let key: String; let name: String; let url: String; let price: String
-        let status: String; let checked_at: Double; let notified: Bool?
-        let items: [Item]?
-    }
-    let updated_at: Double; let products: [Product]; let alert_configured: Bool?
-}
 struct BotStats: Decodable {
     let owners: Int; let visitors: Int; let bans: Int
     let messages_total: Int; let messages_today: Int
@@ -96,25 +83,12 @@ final class Store: ObservableObject {
     @Published var sou: SouStats?
     @Published var bot: BotStats?
     private var lastBot: Date?
-    @Published var restock: Restock?
-    private var lastRestock: Date?
     @Published var probeJp: (ok: Bool, ms: Int)?
     @Published var probeUs: (ok: Bool, ms: Int)?
     // 流量大屏实时速率曲线：双机上下行合计，每秒采样，保留近 60 秒
     @Published var rateHistory: [Double] = []
     private var lastProbe: Date?
     private var activity: Activity<StatusAttributes>?
-
-    var greencloud: Restock.Product? { restock?.products.first { $0.key == "greencloud" } }
-    var vpsnatItems: [Restock.Item] {
-        restock?.products.first { $0.key == "vpsnat" }?.items ?? []
-    }
-    var restockInCount: Int {
-        (greencloud?.status == "in" ? 1 : 0) + vpsnatItems.filter(\.in_stock).count
-    }
-    var restockWatchCount: Int {
-        (restock?.products.filter { $0.items == nil }.count ?? 0) + vpsnatItems.count
-    }
 
     var nodeTotal: Double {
         let q = traffic?.qr, s = traffic?.sub, nx = traffic?.nextin
@@ -207,11 +181,6 @@ final class Store: ObservableObject {
             if lastBot == nil || Date().timeIntervalSince(lastBot!) > 30 {
                 lastBot = Date()
                 if let b: BotStats = await Self.getURL(Self.botStatsURL()) { bot = b }
-            }
-            // 补货巡检亚特兰大机每 3 分钟一轮，App 侧 30 秒拉一次足够
-            if lastRestock == nil || Date().timeIntervalSince(lastRestock!) > 30 {
-                lastRestock = Date()
-                if let r: Restock = await Self.get("restock") { restock = r }
             }
             if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
             if liveOn, let activity {
@@ -431,7 +400,6 @@ struct OverviewView: View {
                     atlantaCard
                     tokyoCard
                     trafficEntry
-                    restockEntry
                     ExpiryListView()
                     botCard
                     GlassCard {
@@ -489,38 +457,6 @@ struct OverviewView: View {
                             .monospacedDigit()
                         Text("↑ \(fmt((store.sys?.net_tx_rate ?? 0) + (store.jp?.net_tx_rate ?? 0)))/s")
                             .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold)).foregroundColor(muted)
-                }
-            }
-        }.buttonStyle(.plain)
-    }
-
-    // 二级菜单入口：点进 VPS 补货大屏
-    var restockEntry: some View {
-        NavigationLink {
-            RestockDashboardView(store: store)
-        } label: {
-            GlassCard {
-                HStack(spacing: 12) {
-                    Text("🛒").font(.system(size: 24))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("VPS 补货大屏").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
-                        Text("GreenCloud 东京 · VPSNAT 日本三网")
-                            .font(.system(size: 12)).foregroundColor(muted)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text(store.restock == nil ? "连接中"
-                             : (store.restockInCount > 0 ? "\(store.restockInCount) 款有货" : "暂无货"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(store.restockInCount > 0 ? greenInk : muted)
-                            .monospacedDigit()
-                        Text(store.greencloud.map {
-                                "东京 Mini \($0.status == "in" ? "有货" : ($0.status == "out" ? "缺货" : "待确认"))"
-                             } ?? "每3分钟巡检")
-                            .font(.system(size: 12)).foregroundColor(muted)
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold)).foregroundColor(muted)
@@ -765,165 +701,6 @@ struct TrafficDashboardView: View {
                         }
                         QuotaBar(used: row.bytes, quota: maxBytes, color: row.color)
                     }
-                }
-            }
-        }
-    }
-}
-
-// MARK: VPS 补货大屏（总览二级页，液态玻璃浅色背景与全 App 一致）
-// 数据：亚特兰大机每 3 分钟巡检 GreenCloud 配置页 + VPSNAT 日本售罄款，
-// 经 status.shiluo.net/api/restock 下发；真有货只通知确认、不自行购买。
-struct RestockDashboardView: View {
-    @ObservedObject var store: Store
-
-    var sortedItems: [Restock.Item] {
-        store.vpsnatItems.sorted {
-            if $0.in_stock != $1.in_stock { return $0.in_stock }
-            return $0.stock > $1.stock
-        }
-    }
-
-    func statusText(_ status: String) -> String {
-        switch status {
-        case "in": return "有货"
-        case "out": return "缺货"
-        case "blocked": return "被拦截"
-        default: return "待确认"
-        }
-    }
-    func statusColor(_ status: String) -> Color {
-        switch status {
-        case "in": return greenInk
-        case "out": return muted
-        default: return Color.orange
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            Background()
-            ScrollView {
-                VStack(alignment: .leading, spacing: Layout.spacing) {
-                    summaryCard
-                    greencloudCard
-                    vpsnatCard
-                    Text("每3分钟巡检 · 真有货只通知确认、不自行购买")
-                        .font(.system(size: 13)).foregroundColor(muted)
-                        .frame(maxWidth: .infinity)
-                }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
-            }.refreshable { store.refresh() }
-        }
-        .navigationTitle("VPS 补货大屏")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-    }
-
-    var summaryCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("🛒 补货盯守").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
-                    Spacer()
-                    Text(store.restock.map { "上次检查 \(timeText($0.updated_at))" } ?? "连接中")
-                        .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
-                }
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
-                                    GridItem(.flexible())], spacing: 10) {
-                    summaryCell("监控对象",
-                                store.restock == nil ? "连接中" : "\(store.restockWatchCount)")
-                    summaryCell("当前有货",
-                                store.restock == nil ? "连接中" : "\(store.restockInCount)")
-                    summaryCell("检查频率", "每3分钟")
-                }
-            }
-        }
-    }
-
-    func summaryCell(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 12)).foregroundColor(muted)
-            Text(value).font(.system(size: 22, weight: .bold)).foregroundColor(ink)
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12).background(Color.white.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    var greencloudCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("🎯 重点蹲守").font(.system(size: 12)).foregroundColor(muted)
-                    Spacer()
-                    if let gc = store.greencloud {
-                        HStack(spacing: 6) {
-                            Dot(ok: gc.status == "in")
-                            Text(statusText(gc.status))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(statusColor(gc.status))
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(statusColor(gc.status).opacity(0.14))
-                        .clipShape(Capsule())
-                    }
-                }
-                Text(store.greencloud?.name ?? "GreenCloud 东京 Mini")
-                    .font(.system(size: 20, weight: .bold)).foregroundColor(ink)
-                Text(store.greencloud?.price ?? "连接中")
-                    .font(.system(size: 14)).foregroundColor(muted)
-                if let gc = store.greencloud {
-                    HStack {
-                        Text("上次检查 \(timeText(gc.checked_at))")
-                            .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
-                        Spacer()
-                        if let url = URL(string: gc.url) {
-                            Link("打开配置页", destination: url)
-                                .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    var vpsnatCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("VPSNAT 日本三网").font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(ink)
-                    Spacer()
-                    Text(store.restock == nil ? "连接中"
-                         : "\(store.vpsnatItems.filter(\.in_stock).count)/\(store.vpsnatItems.count) 有货")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(store.vpsnatItems.contains(where: \.in_stock) ? greenInk : muted)
-                        .monospacedDigit()
-                }.padding(.bottom, 6)
-                ForEach(Array(sortedItems.enumerated()), id: \.element.id) { i, item in
-                    HStack(alignment: .top, spacing: 10) {
-                        Dot(ok: item.in_stock).padding(.top, 5)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.system(size: 14)).foregroundColor(ink)
-                                .lineLimit(2)
-                            Text(item.price.isEmpty ? "价格待确认" : item.price)
-                                .font(.system(size: 12)).foregroundColor(muted)
-                        }
-                        Spacer()
-                        Text(item.in_stock ? "有货 · 库存 \(item.stock)"
-                             : (item.stock > 0 ? "暂不可订 · 库存 \(item.stock)" : "缺货"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(item.in_stock ? greenInk
-                                             : (item.stock > 0 ? Color.orange : muted))
-                            .monospacedDigit().multilineTextAlignment(.trailing)
-                    }.padding(.vertical, 9)
-                    if i < sortedItems.count - 1 {
-                        Divider().padding(.leading, 19)
-                    }
-                }
-                if store.restock == nil {
-                    Text("加载中…").foregroundColor(muted).padding(.vertical, 9)
                 }
             }
         }

@@ -15,7 +15,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
-            completionHandler(NSError(domain: "ProxyTunnel", code: 1,
+            completionHandler(NSError(domain: "FuyaoTunnel", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里登录拉节点或手动导入并选中节点"]))
             return
         }
@@ -26,7 +26,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(nil)
             } catch {
                 self.lastError = error.localizedDescription
-                NSLog("[ProxyTunnel] start failed: %@", self.lastError)
+                NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
                 self.stopService()
                 completionHandler(error)
             }
@@ -52,7 +52,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         setupOptions.oomKillerDisabled = false
         var setupError: NSError?
         guard LibboxSetup(setupOptions, &setupError) else {
-            throw setupError ?? NSError(domain: "ProxyTunnel", code: 4,
+            throw setupError ?? NSError(domain: "FuyaoTunnel", code: 4,
                 userInfo: [NSLocalizedDescriptionKey: "sing-box setup 失败"])
         }
 
@@ -60,7 +60,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         platformInterface = platform
         var serverError: NSError?
         guard let server = LibboxNewCommandServer(platform, platform, &serverError) else {
-            throw serverError ?? NSError(domain: "ProxyTunnel", code: 2,
+            throw serverError ?? NSError(domain: "FuyaoTunnel", code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "创建 sing-box 服务失败"])
         }
         commandServer = server
@@ -107,7 +107,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         guard let config = proto?.providerConfiguration?["config"] as? String,
               let server = commandServer else {
-            throw NSError(domain: "ProxyTunnel", code: 3,
+            throw NSError(domain: "FuyaoTunnel", code: 3,
                 userInfo: [NSLocalizedDescriptionKey: "服务未启动或配置缺失"])
         }
         let override = LibboxOverrideOptions()
@@ -141,7 +141,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         guard let tunnel, let options else {
-            throw NSError(domain: "ProxyTunnel", code: 10,
+            throw NSError(domain: "FuyaoTunnel", code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])
         }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
@@ -218,7 +218,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
             ret0_?.pointee = fd
             return
         }
-        throw NSError(domain: "ProxyTunnel", code: 11,
+        throw NSError(domain: "FuyaoTunnel", code: 11,
             userInfo: [NSLocalizedDescriptionKey: "拿不到 TUN 文件描述符"])
     }
 
@@ -289,7 +289,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     // MARK: 其余平台能力（不支持的明确抛错，不假装）
 
-    func usePlatformAutoDetectInterfaceControl() -> Bool { false }
+    func usePlatformAutoDetectInterfaceControl() -> Bool { true }
     func autoDetectInterfaceControl(_ fd: Int32) throws {}
     func underNetworkExtension() -> Bool { true }
     func underAppStore() -> Bool { false }
@@ -312,7 +312,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     }
 
     private func notSupported(_ what: String) -> NSError {
-        NSError(domain: "ProxyTunnel", code: 20,
+        NSError(domain: "FuyaoTunnel", code: 20,
                 userInfo: [NSLocalizedDescriptionKey: "\(what) 不支持"])
     }
 
@@ -323,7 +323,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     func cancelNotification(_ identifier: String?, typeID: Int32) throws {}
     func sendNotification(_ notification: LibboxNotification?) throws {}
     func send(_ notification: LibboxNotification?) throws {}
-    func usePlatformAutoDetectControl() -> Bool { false }
+    func usePlatformAutoDetectControl() -> Bool { true }
     func autoDetectControl(_ fd: Int32) throws {}
     func checkPlatformShell() throws { throw notSupported("shell") }
     func lookupSFTPServer(_ error: NSErrorPointer) -> String {

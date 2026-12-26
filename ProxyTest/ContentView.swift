@@ -337,7 +337,7 @@ final class Store: ObservableObject {
         guard let url = URL(string: sub) else { return "订阅链接格式不对" }
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
-        req.setValue("ProxyTest/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("FuyaoPro/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         let body: String
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
@@ -467,12 +467,26 @@ final class Store: ObservableObject {
         return fastest
     }
 
+    static func physicalInterfaceType() -> NWInterface.InterfaceType {
+        let monitor = NWPathMonitor()
+        let path = monitor.currentPath
+        monitor.cancel()
+        if path.usesInterfaceType(.wifi) { return .wifi }
+        if path.usesInterfaceType(.cellular) { return .cellular }
+        if path.usesInterfaceType(.wiredEthernet) { return .wiredEthernet }
+        return .other
+    }
+
     static func tcpLatency(host: String, port: Int, timeout: Double = 3) async -> Int? {
         guard port > 0, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             return nil
         }
         return await withCheckedContinuation { cont in
-            let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+            let params = NWParameters.tcp
+            // 强制走物理网卡直连测速，避免已开的其他 VPN 隧道本地应答出假延迟
+            params.requiredInterfaceType = Store.physicalInterfaceType()
+            params.prohibitExpensivePaths = false
+            let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
             let lock = NSLock()
             var finished = false
             let start = Date()
@@ -531,7 +545,17 @@ final class VPNManager: ObservableObject {
         load()
     }
 
-    private func refresh() { status = manager?.connection.status ?? .invalid }
+    private func refresh() {
+        let old = status
+        status = manager?.connection.status ?? .invalid
+        if old == .connecting && status == .disconnected {
+            message = "连接失败，正在读取隧道错误…"
+            fetchTunnelMessage { [weak self] text in
+                self?.message = text
+                LogStore.shared.add(text)
+            }
+        }
+    }
 
     func load() {
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
@@ -1015,7 +1039,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let user = store.session?.user {
                 HStack(spacing: 8) {
-                    Text(user.planLabel ?? "未开通套餐")
+                    Text(planDisplayLabel(user))
                         .font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                     Text(user.planActive ? "生效中" : "未生效")
                         .font(.system(size: 11, weight: .semibold))
@@ -1060,6 +1084,16 @@ struct ContentView: View {
             }
         }
         .padding(13).fyCard()
+    }
+
+    private func planDisplayLabel(_ user: FuyaoUser) -> String {
+        guard let label = user.planLabel else { return "未开通套餐" }
+        // 服务端 plan 名与实际流量额度可能不一致（如管理员手动调额），以实际额度为准
+        if user.trafficTotalGb > 0,
+           let r = label.range(of: #"[0-9]+(\.[0-9]+)?\s*GB"#, options: .regularExpression) {
+            return label.replacingCharacters(in: r, with: "\(formatGb(user.trafficTotalGb))GB")
+        }
+        return label
     }
 
     private func formatGb(_ v: Double) -> String {

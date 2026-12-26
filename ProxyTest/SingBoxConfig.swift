@@ -7,7 +7,7 @@ enum SingBoxConfig {
     static func makeConfig(rawLink: String, mode: String) -> String? {
         guard let outbound = outbound(from: rawLink) else { return nil }
         var route: [String: Any] = [
-            "auto_detect_interface": true,
+            "auto_detect_interface": false,
             "default_domain_resolver": "dns-remote",
         ]
         switch mode {
@@ -26,7 +26,7 @@ enum SingBoxConfig {
             "log": ["level": "info", "timestamp": true],
             "dns": [
                 "servers": [
-                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
+                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "direct"],
                     ["type": "local", "tag": "dns-local"],
                 ],
                 "final": "dns-remote",
@@ -37,8 +37,7 @@ enum SingBoxConfig {
                 "address": ["172.19.0.1/30"],
                 "mtu": 1280,
                 "auto_route": true,
-                "strict_route": true,
-                "stack": "system",
+                "stack": "gvisor",
             ]],
             "outbounds": [
                 outbound,

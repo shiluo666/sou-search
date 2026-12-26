@@ -1577,6 +1577,7 @@ struct FuyaoAgentsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.spacing) {
+            ExpiryListView()
             GlassCard {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Bark 通知").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
@@ -1891,5 +1892,63 @@ struct FuyaoAgentDetailView: View {
     }
     func row(_ k: String, _ v: String) -> some View {
         HStack { Text(k).foregroundColor(muted); Spacer(); Text(v).fontWeight(.semibold) }
+    }
+}
+
+// MARK: 到期清单（tasks.json expiry_items）
+struct ExpiryData: Decodable {
+    struct Item: Decodable, Identifiable {
+        let name: String?; let title: String?
+        let expires_at: String?; let expiry: String?; let date: String?
+        let days_left: Int?; let remaining_days: Int?; let days: Int?
+        let auto_renew: Bool?; let urgent: Bool?
+        var id: String { (name ?? title ?? "") + (expires_at ?? expiry ?? date ?? "") }
+        var displayName: String { name ?? title ?? "未命名" }
+        var displayDate: String { expires_at ?? expiry ?? date ?? "" }
+        var displayDays: Int? { days_left ?? remaining_days ?? days }
+    }
+    let expiry_items: [Item]?
+}
+struct ExpiryListView: View {
+    @State private var items: [ExpiryData.Item] = []
+    @State private var loaded = false
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("到期清单").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                if !loaded {
+                    Text("加载中…").foregroundColor(muted).font(.system(size: 13))
+                } else if items.isEmpty {
+                    Text("暂无到期数据").foregroundColor(muted).font(.system(size: 13))
+                } else {
+                    ForEach(items) { item in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.displayName).font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(ink).lineLimit(1)
+                                Text(item.displayDate + ((item.auto_renew ?? false) ? " · 自动续费" : " · 手动续费"))
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                            }
+                            Spacer()
+                            if let d = item.displayDays {
+                                Text(d < 0 ? "已过期 \(-d) 天" : "剩 \(d) 天")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor((item.urgent ?? (d <= 30)) ? .red : muted)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .task {
+            if let url = URL(string: "https://status.shiluo.net/api/tasks"),
+               let (d, _) = try? await URLSession.shared.data(from: url),
+               let decoded = try? JSONDecoder().decode(ExpiryData.self, from: d) {
+                items = (decoded.expiry_items ?? []).sorted {
+                    ($0.displayDays ?? 9999) < ($1.displayDays ?? 9999)
+                }
+            }
+            loaded = true
+        }
     }
 }

@@ -1421,7 +1421,7 @@ extension KeyedDecodingContainer {
     }
 }
 struct FuyaoAgentsData: Decodable {
-    struct Coupon: Decodable {
+    struct Coupon: Decodable, Identifiable {
         let id: Int; let code: String; let name: String; let show: Bool
         let limit_use: Int?; let used: Int; let ended_at: Double; let status: String
         enum CodingKeys: String, CodingKey { case id, code, name, show, limit_use, used, ended_at, status }
@@ -1539,11 +1539,16 @@ struct FuyaoAgentsView: View {
     @State private var busy = false
     @State private var showCreate = false
     @State private var detail: FuyaoAgentsData.Agent?
+    @State private var orphanDetail: FuyaoAgentsData.Coupon?
     @State private var confirmText: String?
     @State private var confirmAction: (() -> Void)?
     @State private var loading = false
 
     func yuan(_ cents: Int) -> String { String(format: "¥%.2f", Double(cents) / 100) }
+    func couponDate(_ ts: Double) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(timeIntervalSince1970: ts))
+    }
     func signedURL(_ path: String, params: [String: String] = [:]) -> URL? {
         let canon = params.keys.sorted().map { "\($0)=\(params[$0]!)" }.joined(separator: "&")
         let t = String(Int(Date().timeIntervalSince1970))
@@ -1677,6 +1682,33 @@ struct FuyaoAgentsView: View {
                     }
                 }
             }
+
+            if let orphans = data?.orphan_coupons, !orphans.isEmpty {
+                GlassCard {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text("独立优惠码").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                            Spacer()
+                            Text("未绑代理").font(.system(size: 12)).foregroundColor(muted)
+                        }.padding(.bottom, 6)
+                        ForEach(Array(orphans.enumerated()), id: \.element.id) { i, cp in
+                            Button { orphanDetail = cp } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(cp.code).font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
+                                        Spacer()
+                                        Text(cp.status).font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(cp.show ? greenInk : muted)
+                                    }
+                                    Text("\(cp.name) · 已用 \(cp.used)/\(cp.limit_use ?? 0) · 到期 \(couponDate(cp.ended_at))")
+                                        .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                                }.padding(.vertical, 9)
+                            }.buttonStyle(.plain)
+                            if i < orphans.count - 1 { Divider() }
+                        }
+                    }
+                }
+            }
         }
         .task(id: session + "|" + legacyToken) { await load() }
         .refreshable { await load() }
@@ -1685,6 +1717,11 @@ struct FuyaoAgentsView: View {
                 showCreate = false
                 confirm("确认新建代理「\(params["name"] ?? "")」？") { op("/agent-create", params) }
             }
+        }
+        .sheet(item: $orphanDetail) { cp in
+            FuyaoCouponEditView(coupon: cp,
+                onOp: { params in orphanDetail = nil; op("/coupon-op", params) },
+                onConfirm: { text, action in orphanDetail = nil; confirm(text, action) })
         }
         .sheet(item: $detail) { ag in
             FuyaoAgentDetailView(agent: ag, yuan: yuan,
@@ -1800,6 +1837,11 @@ struct FuyaoAgentDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var newCode = ""
     @State private var rateInput = ""
+    @State private var editCode = ""
+    @State private var editLimit = "100"
+    @State private var editDays = "30"
+    @State private var openLimit = "100"
+    @State private var openDays = "30"
     var body: some View {
         NavigationView {
             List {
@@ -1871,7 +1913,26 @@ struct FuyaoAgentDetailView: View {
                         row("优惠码", cp.code)
                         row("已用/限量", "\(cp.used)/\(cp.limit_use ?? 0)")
                         row("状态", cp.status)
+                        row("到期", couponDate(cp.ended_at))
                         Button("复制优惠码") { UIPasteboard.general.string = cp.code }
+                        TextField("编辑码字", text: $editCode).autocorrectionDisabled()
+                            .textInputAutocapitalization(.characters)
+                        HStack {
+                            Text("限量"); Spacer()
+                            TextField("100", text: $editLimit).keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing).frame(width: 90)
+                        }
+                        HStack {
+                            Text("有效期（从今天起天数）"); Spacer()
+                            TextField("30", text: $editDays).keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing).frame(width: 90)
+                        }
+                        Button("保存编辑（码字/限量/有效期）") {
+                            onConfirm("把优惠码改成 \(editCode.uppercased())、限量 \(editLimit) 张、有效期 \(editDays) 天？已用记录保留。") {
+                                onOp("/agent-coupon", ["id": "\(agent.id)", "action": "edit",
+                                    "code": editCode.uppercased(), "limit_use": editLimit, "days": editDays])
+                            }
+                        }.disabled(editCode.trimmingCharacters(in: .whitespaces).isEmpty)
                         if cp.show {
                             Button("停用优惠码（不影响链接佣金）", role: .destructive) {
                                 onConfirm("停用优惠码 \(cp.code)？代理链接和已产生佣金不受影响。") {
@@ -1879,10 +1940,10 @@ struct FuyaoAgentDetailView: View {
                                 }
                             }
                         } else {
-                            Button("重新启用优惠码") {
-                                onConfirm("重新启用优惠码 \(cp.code)（限量100、30天）？") {
+                            Button("重新开放优惠码") {
+                                onConfirm("重新开放优惠码 \(editCode.uppercased())（限量 \(editLimit)、\(editDays) 天）？") {
                                     onOp("/agent-coupon", ["id": "\(agent.id)", "action": "enable",
-                                                           "limit_use": "100", "days": "30"])
+                                        "code": editCode.uppercased(), "limit_use": editLimit, "days": editDays])
                                 }
                             }
                         }
@@ -1890,16 +1951,25 @@ struct FuyaoAgentDetailView: View {
                         Text("该代理没有优惠码，观众走邀请首单9折。")
                             .font(.system(size: 13)).foregroundColor(muted)
                     }
+                    TextField(agent.coupon == nil ? "新优惠码（留空自动生成）" : "更换为新优惠码",
+                              text: $newCode).autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
                     HStack {
-                        TextField(agent.coupon == nil ? "新优惠码（留空自动生成）" : "更换为新优惠码",
-                                  text: $newCode).autocorrectionDisabled()
-                        Button(agent.coupon == nil ? "开通" : "更换") {
-                            onConfirm(agent.coupon == nil ? "给「\(agent.name)」开通优惠码（100张/30天/首单月付8折）？"
-                                                          : "更换优惠码？旧码立即停用。") {
-                                onOp("/agent-coupon", ["id": "\(agent.id)",
-                                    "action": agent.coupon == nil ? "enable" : "replace",
-                                    "code": newCode, "limit_use": "100", "days": "30"])
-                            }
+                        Text("限量"); Spacer()
+                        TextField("100", text: $openLimit).keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing).frame(width: 90)
+                    }
+                    HStack {
+                        Text("有效期天数"); Spacer()
+                        TextField("30", text: $openDays).keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing).frame(width: 90)
+                    }
+                    Button(agent.coupon == nil ? "开放优惠码" : "更换优惠码") {
+                        onConfirm(agent.coupon == nil ? "给「\(agent.name)」开放优惠码（\(openLimit)张/\(openDays)天/首单8折）？"
+                                                      : "更换优惠码？旧码立即停用。") {
+                            onOp("/agent-coupon", ["id": "\(agent.id)",
+                                "action": agent.coupon == nil ? "enable" : "replace",
+                                "code": newCode.uppercased(), "limit_use": openLimit, "days": openDays])
                         }
                     }
                 }
@@ -1921,10 +1991,89 @@ struct FuyaoAgentDetailView: View {
             }
             .navigationTitle(agent.name)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .onAppear {
+                if let cp = agent.coupon {
+                    editCode = cp.code
+                    editLimit = "\(cp.limit_use ?? 100)"
+                    editDays = "\(max(1, Int((cp.ended_at - Date().timeIntervalSince1970) / 86400)))"
+                }
+            }
         }
     }
     func row(_ k: String, _ v: String) -> some View {
         HStack { Text(k).foregroundColor(muted); Spacer(); Text(v).fontWeight(.semibold) }
+    }
+    func couponDate(_ ts: Double) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(timeIntervalSince1970: ts))
+    }
+}
+
+struct FuyaoCouponEditView: View {
+    let coupon: FuyaoAgentsData.Coupon
+    var onOp: ([String: String]) -> Void
+    var onConfirm: (String, @escaping () -> Void) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+    @State private var limitUse = "100"
+    @State private var days = "30"
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("优惠码") {
+                    HStack { Text("名称").foregroundColor(muted); Spacer(); Text(coupon.name).fontWeight(.semibold) }
+                    HStack { Text("已用/限量").foregroundColor(muted); Spacer()
+                        Text("\(coupon.used)/\(coupon.limit_use ?? 0)").fontWeight(.semibold) }
+                    HStack { Text("状态").foregroundColor(muted); Spacer(); Text(coupon.status).fontWeight(.semibold) }
+                    HStack { Text("到期").foregroundColor(muted); Spacer()
+                        Text(couponDate(coupon.ended_at)).fontWeight(.semibold) }
+                    Button("复制优惠码") { UIPasteboard.general.string = coupon.code }
+                }
+                Section("编辑") {
+                    TextField("码字", text: $code).autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
+                    HStack { Text("限量"); Spacer()
+                        TextField("100", text: $limitUse).keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing).frame(width: 90) }
+                    HStack { Text("有效期（从今天起天数）"); Spacer()
+                        TextField("30", text: $days).keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing).frame(width: 90) }
+                    Button("保存编辑") {
+                        onConfirm("把优惠码改成 \(code.uppercased())、限量 \(limitUse) 张、有效期 \(days) 天？") {
+                            onOp(["coupon_id": "\(coupon.id)", "action": "edit",
+                                  "code": code.uppercased(), "limit_use": limitUse, "days": days])
+                        }
+                    }.disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Section {
+                    if coupon.show {
+                        Button("停用优惠码", role: .destructive) {
+                            onConfirm("停用优惠码 \(coupon.code)？") {
+                                onOp(["coupon_id": "\(coupon.id)", "action": "disable"])
+                            }
+                        }
+                    } else {
+                        Button("重新开放优惠码") {
+                            onConfirm("重新开放优惠码 \(code.uppercased())（限量 \(limitUse)、\(days) 天）？") {
+                                onOp(["coupon_id": "\(coupon.id)", "action": "enable",
+                                      "code": code.uppercased(), "limit_use": limitUse, "days": days])
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(coupon.code)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .onAppear {
+                code = coupon.code
+                limitUse = "\(coupon.limit_use ?? 100)"
+                days = "\(max(1, Int((coupon.ended_at - Date().timeIntervalSince1970) / 86400)))"
+            }
+        }
+    }
+    func couponDate(_ ts: Double) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(timeIntervalSince1970: ts))
     }
 }
 

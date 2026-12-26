@@ -1530,6 +1530,12 @@ struct FuyaoAgentsView: View {
     @State private var detail: FuyaoAgentsData.Agent?
     @State private var confirmText: String?
     @State private var confirmAction: (() -> Void)?
+    @AppStorage("barkNode") private var barkNode = true
+    @AppStorage("barkOrder") private var barkOrder = true
+    @AppStorage("barkWithdraw") private var barkWithdraw = true
+    @AppStorage("barkCoupon") private var barkCoupon = true
+    @AppStorage("barkExpiry") private var barkExpiry = true
+    @AppStorage("barkRestock") private var barkRestock = true
 
     func yuan(_ cents: Int) -> String { String(format: "¥%.2f", Double(cents) / 100) }
     func signedURL(_ path: String, params: [String: String] = [:]) -> URL? {
@@ -1571,6 +1577,28 @@ struct FuyaoAgentsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.spacing) {
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Bark 通知").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                    Text("Key 已存后端，App 里不用填。告警与 Telegram 并行推送。")
+                        .font(.system(size: 12)).foregroundColor(muted)
+                    Toggle("节点/网站故障", isOn: $barkNode)
+                    Toggle("扶摇新订单待确认", isOn: $barkOrder)
+                    Toggle("代理提现申请", isOn: $barkWithdraw)
+                    Toggle("优惠码用完", isOn: $barkCoupon)
+                    Toggle("机器/域名到期", isOn: $barkExpiry)
+                    Toggle("补货有货", isOn: $barkRestock)
+                    HStack(spacing: 10) {
+                        Button("保存分类开关") {
+                            op("/bark-save", ["node": barkNode ? "1" : "0", "order": barkOrder ? "1" : "0",
+                                "withdraw": barkWithdraw ? "1" : "0", "coupon": barkCoupon ? "1" : "0",
+                                "expiry": barkExpiry ? "1" : "0", "restock": barkRestock ? "1" : "0"])
+                        }.font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        Button("发送测试通知") { op("/bark-test", [:]) }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(greenInk)
+                    }
+                }.font(.system(size: 14))
+            }
             if let ov = data?.overview {
                 GlassCard {
                     HStack(spacing: 0) {

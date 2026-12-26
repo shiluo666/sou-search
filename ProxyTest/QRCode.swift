@@ -54,20 +54,20 @@ struct QRDisplayView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlow()
+            FYBackground()
             VStack(spacing: 14) {
                 HStack {
                     Button("关闭") { dismiss() }
                         .font(.system(size: 13))
-                        .foregroundColor(Color(red: 0.604, green: 0.584, blue: 0.541))
+                        .foregroundColor(FY.muted)
                     Spacer()
-                    Text("二维码").font(.system(size: 16, weight: .semibold))
+                    Text("二维码").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
                     Text("关闭").font(.system(size: 13)).opacity(0)
                 }
 
                 Text(item.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.text)
                     .lineLimit(2).multilineTextAlignment(.center)
 
                 if let img = QRCodeUtil.image(from: item.content) {
@@ -83,13 +83,13 @@ struct QRDisplayView: View {
                 } else {
                     Text("内容太长，生成不了二维码，复制链接分享吧")
                         .font(.system(size: 12))
-                        .foregroundColor(Color(red: 0.604, green: 0.584, blue: 0.541))
+                        .foregroundColor(FY.muted)
                         .padding(.vertical, 40)
                 }
 
                 Text(item.content)
                     .font(.system(size: 11))
-                    .foregroundColor(Color(red: 0.604, green: 0.584, blue: 0.541))
+                    .foregroundColor(FY.muted)
                     .lineLimit(3)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 8)
@@ -101,13 +101,13 @@ struct QRDisplayView: View {
                     Text(copied ? "已复制" : "复制链接")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .glassCard(strong: true)
-                        .foregroundColor(Color(red: 0.753, green: 0.224, blue: 0.169))
+                        .fyCard()
+                        .foregroundColor(FY.accent)
                 }
 
                 Text("二维码里就是完整链接，别随便发给别人")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(red: 0.604, green: 0.584, blue: 0.541))
+                    .foregroundColor(FY.muted)
 
                 Spacer()
             }
@@ -159,7 +159,7 @@ struct QRScannerView: View {
                 }
             case .denied, .restricted:
                 deniedView(title: "没有相机权限",
-                           detail: "扫码需要用相机。去系统设置里给「失落代理」打开相机权限，或者回上一页从相册选图识别。")
+                           detail: "扫码需要用相机。去系统设置里给「扶摇Pro」打开相机权限，或者回上一页从相册选图识别。")
             default: // .notDetermined
                 VStack(spacing: 10) {
                     ProgressView().tint(.white)
@@ -179,8 +179,8 @@ struct QRScannerView: View {
     private func deniedView(title: String, detail: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "camera.slash")
-                .font(.system(size: 30)).foregroundColor(.white)
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                .font(.system(size: 22)).foregroundColor(.white)
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
             Text(detail)
                 .font(.system(size: 12)).foregroundColor(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
@@ -297,8 +297,8 @@ struct PhotoQRButton: View {
                 Text("相册识别").font(.system(size: 13, weight: .semibold))
             }
             .frame(maxWidth: .infinity).padding(.vertical, 12)
-            .glassCard(strong: true)
-            .foregroundColor(Color(red: 0.753, green: 0.224, blue: 0.169))
+            .fyCard()
+            .foregroundColor(FY.accent)
         }
         .onChange(of: pickerItem) { item in
             guard let item else { return }

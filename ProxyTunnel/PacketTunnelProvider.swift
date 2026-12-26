@@ -16,7 +16,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
             completionHandler(NSError(domain: "ProxyTunnel", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里导入并选中节点"]))
+                userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里登录拉节点或手动导入并选中节点"]))
             return
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in

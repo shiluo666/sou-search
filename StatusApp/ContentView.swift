@@ -1,6 +1,7 @@
 import SwiftUI
 import ActivityKit
 import CryptoKit
+import CommonCrypto
 
 // MARK: - Models
 struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node?; let nextin: Node? }
@@ -1216,7 +1217,10 @@ struct FuyaoAdjustResult: Decodable { let ok: Bool; let error: String? }
 
 struct FuyaoView: View {
     @AppStorage("fuyaoToken") private var token = ""
+    @AppStorage("fuyaoSession") private var session = ""
     @State private var tokenInput = ""
+    @State private var passwordInput = ""
+    @State private var segment = 0  // 0账户 1代理
     @State private var data: FuyaoData?
     @State private var errorText: String?
     @State private var search = ""
@@ -1233,17 +1237,57 @@ struct FuyaoView: View {
 
     func signedURL(_ action: String, extra: String = "", query: String = "") -> URL? {
         let t = String(Int(Date().timeIntervalSince1970))
-        let key = SymmetricKey(data: Data(token.utf8))
+        let key = SymmetricKey(data: Data((session.isEmpty ? token : session).utf8))
         let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)/\(action)\(extra)".utf8), using: key)
             .map { String(format: "%02x", $0) }.joined()
         let q = query.isEmpty ? "" : "\(query)&"
         return URL(string: "https://status.shiluo.net/api/fuyao-admin/\(action)?\(q)t=\(t)&s=\(sig)")
     }
     @State private var loading = false
+    func loginWithPassword() async {
+        let pw = passwordInput
+        guard !pw.isEmpty else { return }
+        busy = true; defer { busy = false }
+        do {
+            let saltURL = URL(string: "https://status.shiluo.net/api/fuyao-admin/login-salt")!
+            var r1 = URLRequest(url: saltURL); r1.timeoutInterval = 20
+            let (d1, _) = try await URLSession.shared.data(for: r1)
+            struct Salt: Decodable { let ok: Bool; let salt: String?; let iter: Int?; let error: String? }
+            let sj = try JSONDecoder().decode(Salt.self, from: d1)
+            guard sj.ok, let saltHex = sj.salt, let iter = sj.iter else {
+                errorText = sj.error ?? "管理密码尚未设置"; return
+            }
+            var saltBytes = [UInt8](); var idx = saltHex.startIndex
+            while idx < saltHex.endIndex {
+                let nxt = saltHex.index(idx, offsetBy: 2)
+                saltBytes.append(UInt8(saltHex[idx..<nxt], radix: 16) ?? 0); idx = nxt
+            }
+            var derived = [UInt8](repeating: 0, count: 32)
+            let pwBytes = Array(pw.utf8)
+            _ = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pw, pwBytes.count,
+                saltBytes, saltBytes.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                UInt32(iter), &derived, derived.count)
+            let verifier = derived.map { String(format: "%02x", $0) }.joined()
+            let t = String(Int(Date().timeIntervalSince1970))
+            let proof = HMAC<SHA256>.authenticationCode(for: Data(t.utf8),
+                using: SymmetricKey(data: Data(verifier.utf8))).map { String(format: "%02x", $0) }.joined()
+            let url = URL(string: "https://status.shiluo.net/api/fuyao-admin/login?t=\(t)&proof=\(proof)")!
+            var r2 = URLRequest(url: url); r2.timeoutInterval = 20
+            let (d2, resp) = try await URLSession.shared.data(for: r2)
+            struct Login: Decodable { let ok: Bool; let session: String?; let error: String? }
+            let lj = try JSONDecoder().decode(Login.self, from: d2)
+            if lj.ok, let sess = lj.session {
+                session = sess; passwordInput = ""; showTokenCard = false; errorText = nil
+                await load()
+            } else {
+                errorText = lj.error ?? "管理密码不对（\((resp as? HTTPURLResponse)?.statusCode ?? 0)）"
+            }
+        } catch { errorText = "网络请求失败，下拉重试" }
+    }
     func load() async {
         let tok = token.trimmingCharacters(in: .whitespacesAndNewlines)
         if tok != token { token = tok }
-        guard !tok.isEmpty, !loading else { return }
+        guard (!tok.isEmpty || !session.isEmpty), !loading else { return }
         loading = true
         defer { loading = false }
         var lastError = "网络请求失败，下拉重试"
@@ -1251,11 +1295,11 @@ struct FuyaoView: View {
             if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
             guard let url = signedURL("list") else { return }
             var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-            req.setValue("StatusApp/1.9.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
             do {
                 let (d, resp) = try await URLSession.shared.data(for: req)
                 guard let http = resp as? HTTPURLResponse else { lastError = "网络请求失败，下拉重试"; continue }
-                if http.statusCode == 401 { errorText = "令牌不对，重新输入"; showTokenCard = true; return }
+                if http.statusCode == 401 { errorText = "登录失效，重新输入管理密码"; session = ""; showTokenCard = true; return }
                 if http.statusCode == 403 { lastError = "被防护拦截（403），稍后下拉重试"; continue }
                 if http.statusCode >= 500 { lastError = "服务器繁忙（\(http.statusCode)），下拉重试"; continue }
                 if let decoded = try? JSONDecoder().decode(FuyaoData.self, from: d) {
@@ -1279,7 +1323,7 @@ struct FuyaoView: View {
             let query = "id=\(user.id)&gb=\(gb)&days=\(days)&banned=\(banned)"
             if let url = signedURL("adjust", extra: extra, query: query) {
                 var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-                req.setValue("StatusApp/1.9.1", forHTTPHeaderField: "User-Agent")
+                req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
                 if let (d, _) = try? await URLSession.shared.data(for: req),
                    let r = try? JSONDecoder().decode(FuyaoAdjustResult.self, from: d), !r.ok {
                     errorText = r.error ?? "操作失败"
@@ -1302,22 +1346,27 @@ struct FuyaoView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Layout.spacing) {
                     PageHeader(title: "扶摇", allOK: data != nil, hasData: data != nil)
-                    if token.isEmpty || showTokenCard {
+                    if (token.isEmpty && session.isEmpty) || showTokenCard {
                         GlassCard {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("管理令牌").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
-                                Text("首次打开粘贴管理令牌，存在本机，后续自动连接。")
+                                Text("管理密码").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                Text("输入扶摇管理密码登录一次，本机保存30天会话。")
                                     .font(.system(size: 13)).foregroundColor(muted)
-                                SecureField("粘贴令牌", text: $tokenInput)
+                                SecureField("管理密码", text: $passwordInput)
                                     .textFieldStyle(.roundedBorder)
                                     .autocorrectionDisabled()
-                                Button("保存并连接") {
-                                    token = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    Task { await load() }
-                                }.buttonStyle(.borderedProminent).tint(blue)
+                                Button("登录") { Task { await loginWithPassword() } }
+                                    .buttonStyle(.borderedProminent).tint(blue).disabled(busy)
                             }
                         }
                     }
+                    Picker("扶摇管理", selection: $segment) {
+                        Text("账户").tag(0)
+                        Text("代理").tag(1)
+                    }.pickerStyle(.segmented)
+                    if segment == 1 {
+                        FuyaoAgentsView(session: session, legacyToken: token)
+                    } else {
                     if let c = data?.counts {
                         GlassCard {
                             HStack(spacing: 0) {
@@ -1340,7 +1389,7 @@ struct FuyaoView: View {
                                     Text("用户列表").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
                                     Spacer()
                                     Text("\(filtered.count) 人").font(.system(size: 13)).foregroundColor(muted)
-                                    Button("换令牌") { showTokenCard = true }
+                                    Button("换密码登录") { showTokenCard = true }
                                         .font(.system(size: 13)).foregroundColor(blue)
                                 }.padding(.bottom, 6)
                                 ForEach(Array(filtered.enumerated()), id: \.element.id) { i, user in
@@ -1353,8 +1402,9 @@ struct FuyaoView: View {
                                 }
                             }
                         }
-                    } else if !token.isEmpty && !showTokenCard {
+                    } else if (!token.isEmpty || !session.isEmpty) && !showTokenCard {
                         Text("加载中…").foregroundColor(muted)
+                    }
                     }
                 }.padding(.horizontal, Layout.page)
                 .padding(.vertical, Layout.page)
@@ -1448,5 +1498,371 @@ struct FuyaoView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(blue.opacity(0.12)).clipShape(Capsule())
             .disabled(busy)
+    }
+}
+
+// MARK: 扶摇推广代理管理
+struct FuyaoAgentsData: Decodable {
+    struct Coupon: Decodable { let id: Int; let code: String; let name: String; let show: Bool
+        let limit_use: Int?; let used: Int; let ended_at: Double; let status: String }
+    struct Suspicious: Decodable, Identifiable { let order_id: Int; let email: String
+        let reasons: [String]; let paid_at: Double; var id: Int { order_id } }
+    struct Commission: Decodable { let paid_users: Int; let orders: Int; let total_paid_cents: Int
+        let pending_cents: Int; let settled_cents: Int; let withdrawn_cents: Int
+        let withdrawable_cents: Int; let can_withdraw: Bool; let tier: String; let rate: Int?
+        let balance_only_cents: Int?; let suspicious: [Suspicious]? }
+    struct Agent: Decodable, Identifiable { let id: Int; let name: String; let remark: String
+        let invite_code: String; let invite_email: String?; let invite_link: String
+        let enabled: Bool; let source: String?; let frozen: Int?
+        let coupon: Coupon?; let commission: Commission }
+    struct Overview: Decodable { let pending_cents: Int; let withdrawable_cents: Int; let withdrawn_cents: Int }
+    let ok: Bool; let agents: [Agent]; let orphan_coupons: [Coupon]; let overview: Overview
+}
+struct FuyaoOpResult: Decodable { let ok: Bool; let error: String? }
+
+struct FuyaoAgentsView: View {
+    let session: String
+    let legacyToken: String
+    @State private var data: FuyaoAgentsData?
+    @State private var errorText: String?
+    @State private var busy = false
+    @State private var showCreate = false
+    @State private var detail: FuyaoAgentsData.Agent?
+    @State private var confirmText: String?
+    @State private var confirmAction: (() -> Void)?
+
+    func yuan(_ cents: Int) -> String { String(format: "¥%.2f", Double(cents) / 100) }
+    func signedURL(_ path: String, params: [String: String] = [:]) -> URL? {
+        let canon = params.keys.sorted().map { "\($0)=\(params[$0]!)" }.joined(separator: "&")
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? legacyToken : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(path)\(canon)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        var comps = URLComponents(string: "https://status.shiluo.net/api/fuyao-admin\(path)")!
+        comps.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+            + [URLQueryItem(name: "t", value: t), URLQueryItem(name: "s", value: sig)]
+        return comps.url
+    }
+    func load() async {
+        guard let url = signedURL("/agents") else { return }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+        req.setValue("StatusApp/1.10", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            if (resp as? HTTPURLResponse)?.statusCode == 401 { errorText = "登录失效，回账户页重新输入管理密码"; return }
+            data = try JSONDecoder().decode(FuyaoAgentsData.self, from: d); errorText = nil
+        } catch { if data == nil { errorText = "代理数据加载失败，下拉重试" } }
+    }
+    func op(_ path: String, _ params: [String: String]) {
+        guard !busy, let url = signedURL(path, params: params) else { return }
+        busy = true
+        Task {
+            var req = URLRequest(url: url); req.timeoutInterval = 30
+            if let (d, _) = try? await URLSession.shared.data(for: req),
+               let r = try? JSONDecoder().decode(FuyaoOpResult.self, from: d), !r.ok {
+                errorText = r.error ?? "操作失败"
+            }
+            await load(); busy = false
+        }
+    }
+    func confirm(_ text: String, _ action: @escaping () -> Void) {
+        confirmText = text; confirmAction = action
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Layout.spacing) {
+            if let ov = data?.overview {
+                GlassCard {
+                    HStack(spacing: 0) {
+                        cell("佣金待结算", yuan(ov.pending_cents), purple)
+                        cell("可提现合计", yuan(ov.withdrawable_cents), greenInk)
+                        cell("已提现", yuan(ov.withdrawn_cents), blue)
+                    }
+                }
+            }
+            if let errorText {
+                Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+            }
+            GlassCard {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("推广代理").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Spacer()
+                        Button("新建代理") { showCreate = true }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                    }.padding(.bottom, 6)
+                    ForEach(Array((data?.agents ?? []).enumerated()), id: \.element.id) { i, ag in
+                        agentRow(ag)
+                        if i < (data?.agents.count ?? 1) - 1 { Divider() }
+                    }
+                    if data != nil && (data?.agents.isEmpty ?? false) {
+                        Text("还没有代理，点右上角新建").foregroundColor(muted).padding(.vertical, 9)
+                    }
+                    if data == nil { Text("加载中…").foregroundColor(muted).padding(.vertical, 9) }
+                }
+            }
+            if let orphans = data?.orphan_coupons, !orphans.isEmpty {
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("未绑定代理的优惠码").font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
+                        ForEach(orphans, id: \.id) { cp in
+                            HStack {
+                                Text(cp.code).font(.system(size: 13, weight: .semibold)).foregroundColor(ink)
+                                Spacer()
+                                Text("\(cp.used)/\(cp.limit_use ?? 0) · \(cp.status)")
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $showCreate) {
+            FuyaoAgentCreateView { params in
+                showCreate = false
+                confirm("确认新建代理「\(params["name"] ?? "")」？") { op("/agent-create", params) }
+            }
+        }
+        .sheet(item: $detail) { ag in
+            FuyaoAgentDetailView(agent: ag, yuan: yuan,
+                onOp: { path, params in detail = nil; op(path, params) },
+                onConfirm: { text, action in detail = nil; confirm(text, action) })
+        }
+        .alert("确认操作", isPresented: Binding(get: { confirmText != nil },
+               set: { if !$0 { confirmText = nil } })) {
+            Button("取消", role: .cancel) { confirmText = nil }
+            Button("确认") { let a = confirmAction; confirmText = nil; a?() }
+        } message: { Text(confirmText ?? "") }
+    }
+    func cell(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.system(size: 19, weight: .bold)).foregroundColor(color).monospacedDigit()
+            Text(title).font(.system(size: 12)).foregroundColor(muted)
+        }.frame(maxWidth: .infinity)
+    }
+    func agentRow(_ ag: FuyaoAgentsData.Agent) -> some View {
+        Button { detail = ag } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Dot(ok: ag.enabled)
+                    Text(ag.name).font(.system(size: 15, weight: .semibold)).foregroundColor(ink).lineLimit(1)
+                    if ag.source == "auto20" { badge("拉满20自动升级", purple) }
+                    if (ag.frozen ?? 0) == 1 { badge("佣金冻结", .red) }
+                    if !(ag.commission.suspicious ?? []).isEmpty { badge("可疑订单", .orange) }
+                    Spacer()
+                    Text(ag.coupon != nil ? "有优惠码" : "无优惠码")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(ag.coupon != nil ? greenInk : muted)
+                }
+                if let cp = ag.coupon {
+                    Text("优惠码 \(cp.code) · 已用 \(cp.used)/\(cp.limit_use ?? 0) · \(cp.status)")
+                        .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                } else {
+                    Text("拉新链接佣金 \(ag.commission.tier)，观众走邀请首单9折")
+                        .font(.system(size: 12)).foregroundColor(muted)
+                }
+                HStack(spacing: 10) {
+                    Text("付费 \(ag.commission.paid_users) 人").font(.system(size: 12)).foregroundColor(muted)
+                    Text("待结算 \(yuan(ag.commission.pending_cents))").font(.system(size: 12)).foregroundColor(muted)
+                    Text("可提现 \(yuan(ag.commission.withdrawable_cents))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(ag.commission.can_withdraw ? greenInk : muted)
+                    if ag.commission.can_withdraw { badge("满¥50可提现", greenInk) }
+                }
+            }.padding(.vertical, 9)
+        }.buttonStyle(.plain)
+    }
+    func badge(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.system(size: 10, weight: .semibold)).foregroundColor(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14)).clipShape(Capsule())
+    }
+}
+
+struct FuyaoAgentCreateView: View {
+    var onSubmit: ([String: String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var remark = ""
+    @State private var email = ""
+    @State private var withCoupon = false
+    @State private var code = ""
+    @State private var limitUse = "100"
+    @State private var days = "30"
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("代理") {
+                    TextField("代理名称/博主名", text: $name)
+                    TextField("备注（选填）", text: $remark)
+                    TextField("代理邮箱（选填，留空自动建账号）", text: $email)
+                        .keyboardType(.emailAddress).autocorrectionDisabled()
+                    Text("拉新链接复用代理账号邀请码，和网站邀请链接同一条；佣金实付30%，满¥50可提现。")
+                        .font(.system(size: 12)).foregroundColor(muted)
+                }
+                Section("优惠码（可选）") {
+                    Toggle("开通优惠码（结账8折）", isOn: $withCoupon)
+                    if withCoupon {
+                        TextField("优惠码（留空自动生成）", text: $code).autocorrectionDisabled()
+                        HStack { Text("限量"); Spacer(); TextField("100", text: $limitUse)
+                            .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 80) }
+                        HStack { Text("有效期天数"); Spacer(); TextField("30", text: $days)
+                            .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 80) }
+                        Text("首次付费月付8折，每账号一次；季付/流量包/试用不适用。")
+                            .font(.system(size: 12)).foregroundColor(muted)
+                    }
+                }
+            }
+            .navigationTitle("新建代理")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") {
+                        var p = ["name": name, "remark": remark, "email": email,
+                                 "with_coupon": withCoupon ? "1" : "0"]
+                        if withCoupon { p["code"] = code; p["limit_use"] = limitUse; p["days"] = days }
+                        onSubmit(p)
+                    }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+struct FuyaoAgentDetailView: View {
+    let agent: FuyaoAgentsData.Agent
+    var yuan: (Int) -> String
+    var onOp: (String, [String: String]) -> Void
+    var onConfirm: (String, @escaping () -> Void) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var newCode = ""
+    @State private var rateInput = ""
+    var body: some View {
+        NavigationView {
+            List {
+                Section("代理") {
+                    row("名称", agent.name)
+                    if !agent.remark.isEmpty { row("备注", agent.remark) }
+                    row("来源", agent.source == "auto20" ? "拉满20付费自动升级" : "站长手动开通")
+                    row("状态", agent.enabled ? "启用中" : "已停用")
+                    row("佣金比例", "\(agent.commission.rate ?? 30)%（实付）")
+                    if !agent.invite_link.isEmpty {
+                        Button("复制拉新链接（邀请码管归因）") {
+                            UIPasteboard.general.string = agent.invite_link
+                        }
+                        Text(agent.invite_link).font(.system(size: 12)).foregroundColor(muted)
+                    }
+                }
+                Section("佣金") {
+                    row("付费人数", "\(agent.commission.paid_users)")
+                    row("订单实付总额", yuan(agent.commission.total_paid_cents))
+                    row("待结算（7天内）", yuan(agent.commission.pending_cents))
+                    row("可提现", yuan(agent.commission.withdrawable_cents)
+                        + (agent.commission.can_withdraw ? "（满¥50）" : "（未满¥50）"))
+                    row("已提现", yuan(agent.commission.withdrawn_cents))
+                    if (agent.commission.balance_only_cents ?? 0) > 0 {
+                        row("升级前返利（只抵扣）", yuan(agent.commission.balance_only_cents ?? 0))
+                    }
+                    if agent.commission.withdrawable_cents > 0 {
+                        Button("标记提现已打款 \(yuan(agent.commission.withdrawable_cents))") {
+                            onConfirm("确认已给「\(agent.name)」打款 \(yuan(agent.commission.withdrawable_cents))？标记后不可撤销。") {
+                                onOp("/agent-withdraw", ["id": "\(agent.id)"])
+                            }
+                        }
+                    }
+                    HStack {
+                        TextField("自定义佣金比例%（默认30）", text: $rateInput).keyboardType(.numberPad)
+                        Button("保存") {
+                            onConfirm("把「\(agent.name)」佣金比例改成 \(rateInput)%？只影响之后订单，留审计记录。") {
+                                onOp("/agent-rate", ["id": "\(agent.id)", "rate": rateInput])
+                            }
+                        }.disabled(rateInput.isEmpty)
+                    }
+                    if (agent.frozen ?? 0) == 1 {
+                        Button("解冻佣金") {
+                            onConfirm("解冻「\(agent.name)」的佣金？") {
+                                onOp("/agent-freeze", ["id": "\(agent.id)", "frozen": "0"])
+                            }
+                        }
+                    } else {
+                        Button("冻结佣金（可疑时）", role: .destructive) {
+                            onConfirm("冻结「\(agent.name)」的佣金？冻结后不能提现，解冻后恢复。") {
+                                onOp("/agent-freeze", ["id": "\(agent.id)", "frozen": "1"])
+                            }
+                        }
+                    }
+                }
+                if let sus = agent.commission.suspicious, !sus.isEmpty {
+                    Section("可疑订单（不计佣金/升级人数）") {
+                        ForEach(sus) { s in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(s.email).font(.system(size: 13, weight: .semibold))
+                                Text(s.reasons.joined(separator: "、"))
+                                    .font(.system(size: 12)).foregroundColor(.orange)
+                            }
+                        }
+                    }
+                }
+                Section("优惠码（结账8折）") {
+                    if let cp = agent.coupon {
+                        row("优惠码", cp.code)
+                        row("已用/限量", "\(cp.used)/\(cp.limit_use ?? 0)")
+                        row("状态", cp.status)
+                        Button("复制优惠码") { UIPasteboard.general.string = cp.code }
+                        if cp.show {
+                            Button("停用优惠码（不影响链接佣金）", role: .destructive) {
+                                onConfirm("停用优惠码 \(cp.code)？代理链接和已产生佣金不受影响。") {
+                                    onOp("/agent-coupon", ["id": "\(agent.id)", "action": "disable"])
+                                }
+                            }
+                        } else {
+                            Button("重新启用优惠码") {
+                                onConfirm("重新启用优惠码 \(cp.code)（限量100、30天）？") {
+                                    onOp("/agent-coupon", ["id": "\(agent.id)", "action": "enable",
+                                                           "limit_use": "100", "days": "30"])
+                                }
+                            }
+                        }
+                    } else {
+                        Text("该代理没有优惠码，观众走邀请首单9折。")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    }
+                    HStack {
+                        TextField(agent.coupon == nil ? "新优惠码（留空自动生成）" : "更换为新优惠码",
+                                  text: $newCode).autocorrectionDisabled()
+                        Button(agent.coupon == nil ? "开通" : "更换") {
+                            onConfirm(agent.coupon == nil ? "给「\(agent.name)」开通优惠码（100张/30天/首单月付8折）？"
+                                                          : "更换优惠码？旧码立即停用。") {
+                                onOp("/agent-coupon", ["id": "\(agent.id)",
+                                    "action": agent.coupon == nil ? "enable" : "replace",
+                                    "code": newCode, "limit_use": "100", "days": "30"])
+                            }
+                        }
+                    }
+                }
+                Section {
+                    if agent.enabled {
+                        Button("停用代理（链接归因+优惠码同时失效）", role: .destructive) {
+                            onConfirm("停用代理「\(agent.name)」？拉新链接归因和优惠码同时失效，已产生佣金记录保留。") {
+                                onOp("/agent-toggle", ["id": "\(agent.id)", "enabled": "0"])
+                            }
+                        }
+                    } else {
+                        Button("启用代理") {
+                            onConfirm("启用代理「\(agent.name)」？") {
+                                onOp("/agent-toggle", ["id": "\(agent.id)", "enabled": "1"])
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(agent.name)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
+    }
+    func row(_ k: String, _ v: String) -> some View {
+        HStack { Text(k).foregroundColor(muted); Spacer(); Text(v).fontWeight(.semibold) }
     }
 }

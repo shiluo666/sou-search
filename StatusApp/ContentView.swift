@@ -1101,7 +1101,7 @@ struct FuyaoView: View {
     @AppStorage("fuyaoSession") private var session = ""
     @State private var tokenInput = ""
     @State private var passwordInput = ""
-    @State private var segment = 0  // 0账户 1代理
+    @State private var segment = 0  // 0账户 1代理 2优惠码
     @State private var data: FuyaoData?
     @State private var errorText: String?
     @State private var search = ""
@@ -1244,9 +1244,12 @@ struct FuyaoView: View {
                     Picker("扶摇管理", selection: $segment) {
                         Text("账户").tag(0)
                         Text("代理").tag(1)
+                        Text("优惠码").tag(2)
                     }.pickerStyle(.segmented)
                     if segment == 1 {
-                        FuyaoAgentsView(session: session, legacyToken: token)
+                        FuyaoAgentsView(session: session, legacyToken: token, mode: .agents)
+                    } else if segment == 2 {
+                        FuyaoAgentsView(session: session, legacyToken: token, mode: .coupons)
                     } else {
                     if let c = data?.counts {
                         GlassCard {
@@ -1532,12 +1535,15 @@ struct FuyaoOpResult: Decodable {
 }
 
 struct FuyaoAgentsView: View {
+    enum Mode { case agents, coupons }
     let session: String
     let legacyToken: String
+    var mode: Mode = .agents
     @State private var data: FuyaoAgentsData?
     @State private var errorText: String?
     @State private var busy = false
     @State private var showCreate = false
+    @State private var showCouponCreate = false
     @State private var detail: FuyaoAgentsData.Agent?
     @State private var orphanDetail: FuyaoAgentsData.Coupon?
     @State private var confirmText: String?
@@ -1634,9 +1640,16 @@ struct FuyaoAgentsView: View {
         confirmText = text; confirmAction = action
     }
 
+    var allCoupons: [(coupon: FuyaoAgentsData.Coupon, owner: String)] {
+        var list: [(FuyaoAgentsData.Coupon, String)] = []
+        for ag in data?.agents ?? [] { if let cp = ag.coupon { list.append((cp, "代理·\(ag.name)")) } }
+        for cp in data?.orphan_coupons ?? [] { list.append((cp, "独立活动码")) }
+        return list
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.spacing) {
-            if let ov = data?.overview {
+            if mode == .coupons { couponsBody }
+            if mode == .agents, let ov = data?.overview {
                 GlassCard {
                     HStack(spacing: 0) {
                         cell("佣金待结算", yuan(ov.pending_cents), purple)
@@ -1644,7 +1657,7 @@ struct FuyaoAgentsView: View {
                         cell("已提现", yuan(ov.withdrawn_cents), blue)
                     }
                 }
-            } else if loading {
+            } else if mode == .agents && loading {
                 GlassCard {
                     Text("佣金总览加载中…").font(.system(size: 14)).foregroundColor(muted)
                 }
@@ -1652,7 +1665,7 @@ struct FuyaoAgentsView: View {
             if let errorText, data != nil {
                 Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
             }
-            GlassCard {
+            if mode == .agents { GlassCard {
                 VStack(spacing: 0) {
                     HStack {
                         Text("推广代理").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
@@ -1683,31 +1696,6 @@ struct FuyaoAgentsView: View {
                 }
             }
 
-            if let orphans = data?.orphan_coupons, !orphans.isEmpty {
-                GlassCard {
-                    VStack(spacing: 0) {
-                        HStack {
-                            Text("独立优惠码").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
-                            Spacer()
-                            Text("未绑代理").font(.system(size: 12)).foregroundColor(muted)
-                        }.padding(.bottom, 6)
-                        ForEach(Array(orphans.enumerated()), id: \.element.id) { i, cp in
-                            Button { orphanDetail = cp } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(cp.code).font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
-                                        Spacer()
-                                        Text(cp.status).font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(cp.show ? greenInk : muted)
-                                    }
-                                    Text("\(cp.name) · 已用 \(cp.used)/\(cp.limit_use ?? 0) · 到期 \(couponDate(cp.ended_at))")
-                                        .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
-                                }.padding(.vertical, 9)
-                            }.buttonStyle(.plain)
-                            if i < orphans.count - 1 { Divider() }
-                        }
-                    }
-                }
             }
         }
         .task(id: session + "|" + legacyToken) { await load() }
@@ -1716,6 +1704,12 @@ struct FuyaoAgentsView: View {
             FuyaoAgentCreateView { params in
                 showCreate = false
                 confirm("确认新建代理「\(params["name"] ?? "")」？") { op("/agent-create", params) }
+            }
+        }
+        .sheet(isPresented: $showCouponCreate) {
+            FuyaoCouponCreateView { params in
+                showCouponCreate = false
+                confirm("确认新建优惠码「\(params["code"]?.isEmpty == false ? params["code"]! : "自动生成")」（\(params["limit_use"] ?? "100")张/\(params["days"] ?? "30")天/8折）？") { op("/coupon-create", params) }
             }
         }
         .sheet(item: $orphanDetail) { cp in
@@ -1734,6 +1728,58 @@ struct FuyaoAgentsView: View {
             Button("确认") { let a = confirmAction; confirmText = nil; a?() }
         } message: { Text(confirmText ?? "") }
     }
+
+    @ViewBuilder var couponsBody: some View {
+        GlassCard {
+            HStack(spacing: 0) {
+                cell("优惠码总数", "\(allCoupons.count)", blue)
+                cell("启用中", "\(allCoupons.filter { $0.coupon.show }.count)", greenInk)
+                cell("已使用", "\(allCoupons.reduce(0) { $0 + $1.coupon.used })", purple)
+            }
+        }
+        GlassCard {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("优惠码管理").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                    Spacer()
+                    if busy { Text("操作中…").font(.system(size: 12)).foregroundColor(muted) }
+                    Button("新建优惠码") { showCouponCreate = true }
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                }.padding(.bottom, 6)
+                Text("结账8折、每账号限用一次，与代理佣金分开管理。停码不影响代理链接佣金。")
+                    .font(.system(size: 12)).foregroundColor(muted)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 4)
+                ForEach(Array(allCoupons.enumerated()), id: \.element.coupon.id) { i, item in
+                    Button { orphanDetail = item.coupon } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.coupon.code).font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
+                                Spacer()
+                                Text(item.coupon.status).font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(item.coupon.show ? greenInk : muted)
+                            }
+                            Text("\(item.owner) · \(item.coupon.name) · 已用 \(item.coupon.used)/\(item.coupon.limit_use ?? 0) · 到期 \(couponDate(item.coupon.ended_at))")
+                                .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                        }.padding(.vertical, 9)
+                    }.buttonStyle(.plain)
+                    if i < allCoupons.count - 1 { Divider() }
+                }
+                if data != nil && allCoupons.isEmpty {
+                    Text("还没有优惠码，点右上角新建").foregroundColor(muted).padding(.vertical, 9)
+                }
+                if data == nil {
+                    if loading { Text("加载中…").foregroundColor(muted).padding(.vertical, 9) }
+                    else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(errorText ?? "优惠码还没加载").font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                            Button("重新加载") { Task { await load() } }
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9)
+                    }
+                }
+            }
+        }
+    }
     func cell(_ title: String, _ value: String, _ color: Color) -> some View {
         VStack(spacing: 2) {
             Text(value).font(.system(size: 19, weight: .bold)).foregroundColor(color).monospacedDigit()
@@ -1750,17 +1796,9 @@ struct FuyaoAgentsView: View {
                     if (ag.frozen ?? 0) == 1 { badge("佣金冻结", .red) }
                     if !(ag.commission.suspicious ?? []).isEmpty { badge("可疑订单", .orange) }
                     Spacer()
-                    Text(ag.coupon != nil ? "有优惠码" : "无优惠码")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(ag.coupon != nil ? greenInk : muted)
                 }
-                if let cp = ag.coupon {
-                    Text("优惠码 \(cp.code) · 已用 \(cp.used)/\(cp.limit_use ?? 0) · \(cp.status)")
-                        .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
-                } else {
-                    Text("拉新链接佣金 \(ag.commission.tier)，观众走邀请首单9折")
-                        .font(.system(size: 12)).foregroundColor(muted)
-                }
+                Text("拉新链接佣金 \(ag.commission.tier)，观众走邀请首单9折")
+                    .font(.system(size: 12)).foregroundColor(muted)
                 HStack(spacing: 10) {
                     Text("付费 \(ag.commission.paid_users) 人").font(.system(size: 12)).foregroundColor(muted)
                     Text("待结算 \(yuan(ag.commission.pending_cents))").font(.system(size: 12)).foregroundColor(muted)
@@ -2006,6 +2044,41 @@ struct FuyaoAgentDetailView: View {
     func couponDate(_ ts: Double) -> String {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
         return f.string(from: Date(timeIntervalSince1970: ts))
+    }
+}
+
+
+struct FuyaoCouponCreateView: View {
+    var onSubmit: ([String: String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var code = ""
+    @State private var limitUse = "100"
+    @State private var days = "30"
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("优惠码（独立活动码，不绑代理）") {
+                    TextField("名称（如博主名/活动名）", text: $name)
+                    TextField("优惠码（留空自动生成）", text: $code).autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
+                    HStack { Text("限量"); Spacer(); TextField("100", text: $limitUse)
+                        .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 80) }
+                    HStack { Text("有效期天数"); Spacer(); TextField("30", text: $days)
+                        .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 80) }
+                    Text("结账8折，每账号限用一次；季付/流量包/试用/免费期内不可用，与邀请9折不叠加。")
+                        .font(.system(size: 12)).foregroundColor(muted)
+                }
+            }
+            .navigationTitle("新建优惠码")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("新建") { onSubmit(["name": name, "code": code.uppercased(),
+                        "limit_use": limitUse, "days": days]) }
+                }
+            }
+        }
     }
 }
 

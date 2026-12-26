@@ -52,6 +52,17 @@ struct SouStats: Decodable {
     let updated_at: Double; let hour: Bucket; let today: Bucket
     let rate_per_min: Double; let series60: [Int]; let entries: Entries
 }
+struct Machines: Decodable {
+    struct Machine: Decodable, Identifiable {
+        var id: String { name }
+        let name: String; let online: Bool; let latency_ms: Double?
+        let cpu_pct: Double?; let cpu_cores: Int?
+        let mem_used: Double?; let mem_total: Double?
+        let disk_used: Double?; let disk_total: Double?
+        let month_rx: Double?; let month_tx: Double?; let quota: Double?
+    }
+    let machines: [Machine]; let updated_at: Double?
+}
 struct BotStats: Decodable {
     let owners: Int; let visitors: Int; let bans: Int
     let messages_total: Int; let messages_today: Int
@@ -81,6 +92,8 @@ final class Store: ObservableObject {
     @Published var intensity: Double = 100
     @Published var stressBusy = false
     @Published var sou: SouStats?
+    @Published var machines: Machines?
+    private var lastMachines: Date?
     @Published var bot: BotStats?
     private var lastBot: Date?
     @Published var probeJp: (ok: Bool, ms: Int)?
@@ -177,6 +190,10 @@ final class Store: ObservableObject {
                 let (pjv, puv) = await (pj, pu)
                 if let pjv { probeJp = pjv }
                 if let puv { probeUs = puv }
+            }
+            if lastMachines == nil || Date().timeIntervalSince(lastMachines!) > 15 {
+                lastMachines = Date()
+                if let m: Machines = await Self.get("machines") { machines = m }
             }
             if lastBot == nil || Date().timeIntervalSince(lastBot!) > 30 {
                 lastBot = Date()
@@ -751,10 +768,95 @@ struct NodesView: View {
                             }.font(.system(size: 13)).foregroundColor(ink)
                         }
                     }
+                    machinesCard
                     stressCard
                 }.padding(.horizontal, Layout.page)
                 .padding(.vertical, Layout.page)
             }.refreshable { store.refresh() }
+        }
+    }
+
+    // 机器状态（流量大屏同源数据，不显示到期日）
+    var machinesCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("机器状态").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Text("扶摇 5 节点 · 面板 · 亚特兰大 · 日本入口").font(.system(size: 12)).foregroundColor(muted)
+                    }
+                    Spacer()
+                    if let list = store.machines?.machines {
+                        Text("\(list.filter(\.online).count)/\(list.count) 在线")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(list.allSatisfy(\.online) ? greenInk : Color.red)
+                    }
+                }
+                if let list = store.machines?.machines {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(list) { m in machineCell(m) }
+                    }
+                    Text("本月流量自采集上线起累计 · 每15秒刷新")
+                        .font(.system(size: 11)).foregroundColor(muted)
+                } else {
+                    Text("机器数据加载中…").font(.system(size: 14)).foregroundColor(muted)
+                }
+            }
+        }
+    }
+
+    func machineCell(_ m: Machines.Machine) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Dot(ok: m.online)
+                Text(m.name).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer()
+                Text(m.latency_ms.map { "\(Int($0.rounded()))ms" } ?? (m.online ? "在线" : "离线"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(m.online ? greenInk : Color.red).monospacedDigit()
+            }
+            machineBar("CPU", pct: m.cpu_pct,
+                       detail: m.cpu_pct.map { "\(Int($0.rounded()))%\(m.cpu_cores.map { " · \($0)核" } ?? "")" } ?? "未知",
+                       color: blue)
+            machineBar("内存", pct: ratioPct(m.mem_used, m.mem_total),
+                       detail: memDetail(m.mem_used, m.mem_total), color: purple)
+            machineBar("硬盘", pct: ratioPct(m.disk_used, m.disk_total),
+                       detail: memDetail(m.disk_used, m.disk_total), color: green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("本月流量").font(.system(size: 11)).foregroundColor(muted)
+                Text(monthText(m)).font(.system(size: 12, weight: .semibold)).foregroundColor(ink)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10).background(Color.white.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    func ratioPct(_ used: Double?, _ total: Double?) -> Double? {
+        guard let used, let total, total > 0 else { return nil }
+        return used / total * 100
+    }
+    func memDetail(_ used: Double?, _ total: Double?) -> String {
+        guard let used, let total, total > 0 else { return "未知" }
+        return "\(fmt(used)) / \(fmt(total))"
+    }
+    func monthText(_ m: Machines.Machine) -> String {
+        guard m.month_rx != nil || m.month_tx != nil else { return "未知" }
+        let total = (m.month_rx ?? 0) + (m.month_tx ?? 0)
+        if let q = m.quota, q > 0 { return "\(fmt(total)) / \(fmt(q))" }
+        return "↓\(fmt(m.month_rx ?? 0)) ↑\(fmt(m.month_tx ?? 0))"
+    }
+    func machineBar(_ label: String, pct: Double?, detail: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(label).font(.system(size: 11)).foregroundColor(muted)
+                Spacer()
+                Text(detail).font(.system(size: 11)).foregroundColor(ink)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            }
+            QuotaBar(used: pct ?? 0, quota: 100, color: (pct ?? 0) > 85 ? Color.red : color)
         }
     }
 

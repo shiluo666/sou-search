@@ -776,7 +776,7 @@ struct NodesView: View {
         }
     }
 
-    // 机器状态（流量大屏同源数据，不显示到期日）
+    // 机器状态（流量大屏同源数据，不显示到期日，v1.10.2）
     var machinesCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {

@@ -384,7 +384,7 @@ struct ContentView: View {
             NodesView(store: store).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
             SearchView(store: store).opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2)
             SitesView(store: store).opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3)
-            FuyaoView().opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)
+            FuyaoView(active: tab == 4).opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)
             SlsmsView(active: tab == 5).equatable().opacity(tab == 5 ? 1 : 0).allowsHitTesting(tab == 5)
         }
         .safeAreaInset(edge: .bottom) {
@@ -1149,6 +1149,8 @@ struct FuyaoData: Decodable {
 struct FuyaoAdjustResult: Decodable { let ok: Bool; let error: String? }
 
 struct FuyaoView: View {
+    var active: Bool = true
+    @State private var refreshTick = 0
     @AppStorage("fuyaoToken") private var token = ""
     @AppStorage("fuyaoSession") private var session = ""
     @State private var tokenInput = ""
@@ -1321,7 +1323,7 @@ struct FuyaoView: View {
                         Text("用户列表").tag(1)
                     }.pickerStyle(.segmented)
                     if accountSub == 0 {
-                        FuyaoPayView(session: session, legacyToken: token)
+                        FuyaoPayView(session: session, legacyToken: token, active: active && accountSub == 0, refreshTick: refreshTick)
                     } else if data != nil {
                         TextField("搜索邮箱 / 渠道备注", text: $search)
                             .textFieldStyle(.roundedBorder)
@@ -1331,7 +1333,7 @@ struct FuyaoView: View {
                                 HStack {
                                     Text("用户列表").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
                                     Spacer()
-                                    Text("\(filtered.count) 人").font(.system(size: 13)).foregroundColor(muted)
+                                    Text(search.isEmpty ? "\(data?.counts.total ?? 0) 人" : "\(filtered.count) 人").font(.system(size: 13)).foregroundColor(muted)
                                     Button("换密码登录") { showTokenCard = true }
                                         .font(.system(size: 13)).foregroundColor(blue)
                                 }.padding(.bottom, 6)
@@ -1351,9 +1353,18 @@ struct FuyaoView: View {
                     }
                 }.padding(.horizontal, Layout.page)
                 .padding(.top, Layout.page).padding(.bottom, 96)
-            }.refreshable { await load() }
+            }.refreshable { refreshTick += 1; await load() }
         }
-        .task { await load() }
+        // 页签常驻不销毁: 切到扶摇页必须重拉, 停留时每30秒自动刷新, 新注册不用杀App
+        .task(id: active) {
+            guard active else { return }
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await load()
+            }
+        }
     }
 
     func countCell(_ title: String, _ value: Int, _ color: Color) -> some View {
@@ -1473,6 +1484,9 @@ struct FuyaoPayData: Decodable {
 struct FuyaoPayView: View {
     let session: String
     let legacyToken: String
+    var active: Bool = true
+    var refreshTick: Int = 0
+    @State private var loadingPay = false
     @State private var orders: [FuyaoPayData.Order]?
     @State private var errorText: String?
     @State private var busyId: String?
@@ -1500,8 +1514,9 @@ struct FuyaoPayView: View {
             errorText = "还没登录：先输入管理密码登录一次"; return
         }
         guard let url = signed("/fuyao-pay", "", "") else { return }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-        req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 12
+        req.setValue("StatusApp/1.10.10", forHTTPHeaderField: "User-Agent")
+        loadingPay = true; defer { loadingPay = false }
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -1555,7 +1570,7 @@ struct FuyaoPayView: View {
                         let review = orders.filter { $0.state == "pending_review" }
                         let waiting = orders.filter { $0.state != "pending_review" }
                         if review.isEmpty && waiting.isEmpty {
-                            Text("没有待审核的充值订单").font(.system(size: 13)).foregroundColor(muted)
+                            Text("暂无待审核").font(.system(size: 13)).foregroundColor(muted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
                         }
                         ForEach(Array(review.enumerated()), id: \.element.id) { i, o in
@@ -1609,13 +1624,21 @@ struct FuyaoPayView: View {
                                 }.padding(.vertical, 4)
                             }
                         }
-                    } else if errorText == nil {
-                        Text("加载中…").foregroundColor(muted).padding(.vertical, 7)
+                    } else if errorText != nil {
+                        Button("重新加载") { Task { await load() } }
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(blue)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
+                    } else {
+                        HStack(spacing: 10) {
+                            Text("加载中…").foregroundColor(muted)
+                            Button("重新加载") { Task { await load() } }
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
                     }
                 }
             }
         }
-        .task { await load() }
+        .task(id: "\(active)-\(refreshTick)") { if active { await load() } }
         .alert(
             confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
             isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } })

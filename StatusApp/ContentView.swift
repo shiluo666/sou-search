@@ -2413,6 +2413,39 @@ struct SlsmsView: View {
     @State private var data: SlsmsData?
     @State private var errorText: String?
     @State private var loading = false
+    @State private var busyId: String?
+    @State private var actionText: String?
+    @State private var confirmTarget: SlsmsData.Order?
+    @State private var confirmAction = "confirm"
+    @State private var proofOrder: SlsmsData.Order?
+
+    func signed(_ path: String, _ canon: String, _ query: String) -> URL? {
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? token : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(path)\(canon)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        return URL(string: "https://status.shiluo.net/api/fuyao-admin\(path)?\(query)&t=\(t)&s=\(sig)")
+    }
+    func proofURL(_ id: String) -> URL? { signed("/slsms-proof", "id=\(id)", "id=\(id)") }
+    func doAction(_ order: SlsmsData.Order, _ action: String) {
+        guard busyId == nil,
+              let url = signed("/slsms-action", "action=\(action)&id=\(order.id)", "action=\(action)&id=\(order.id)")
+        else { return }
+        busyId = order.id; actionText = nil
+        Task {
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.5", forHTTPHeaderField: "User-Agent")
+            struct R: Decodable { let ok: Bool; let already: Bool?; let message: String? }
+            do {
+                let (d, _) = try await URLSession.shared.data(for: req)
+                if let r = try? JSONDecoder().decode(R.self, from: d) {
+                    actionText = r.message ?? (r.ok ? "处理完成" : "处理失败")
+                } else { actionText = "处理结果解析失败，下拉刷新核对" }
+            } catch { actionText = "网络失败，下拉刷新核对订单状态" }
+            busyId = nil
+            await load()
+        }
+    }
 
     func load() async {
         guard !session.isEmpty || !token.isEmpty else {
@@ -2532,8 +2565,62 @@ struct SlsmsView: View {
                                     .font(.system(size: 12)).foregroundColor(muted)
                             }
                         }
+                        if let actionText {
+                            Text(actionText).font(.system(size: 13, weight: .semibold)).foregroundColor(greenInk)
+                        }
                         if !d.pendingReview.isEmpty {
-                            orderCard("⚠️ 待审核（去 TG 确认到账）", d.pendingReview, empty: "", showId: true)
+                            GlassCard {
+                                VStack(spacing: 0) {
+                                    HStack {
+                                        Text("⚠️ 待审核").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                        Spacer()
+                                        Text("\(d.pendingReview.count) 笔").font(.system(size: 13)).foregroundColor(muted)
+                                    }.padding(.bottom, 4)
+                                    ForEach(Array(d.pendingReview.enumerated()), id: \.element.id) { i, o in
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            orderRow(o, showId: true)
+                                            Button { proofOrder = o } label: {
+                                                AsyncImage(url: proofURL(o.id)) { phase in
+                                                    if let img = phase.image {
+                                                        img.resizable().scaledToFit()
+                                                            .frame(maxHeight: 220)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                    } else if phase.error != nil {
+                                                        Text("截图加载失败，点重试")
+                                                            .font(.system(size: 13)).foregroundColor(muted)
+                                                            .frame(maxWidth: .infinity).padding(.vertical, 18)
+                                                            .background(Color.black.opacity(0.05))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                    } else {
+                                                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 18)
+                                                    }
+                                                }
+                                            }.buttonStyle(.plain)
+                                            Text("点截图看大图，核对金额和备注订单号后再放行")
+                                                .font(.system(size: 12)).foregroundColor(muted)
+                                            HStack(spacing: 10) {
+                                                Button {
+                                                    confirmAction = "confirm"; confirmTarget = o
+                                                } label: {
+                                                    Text(busyId == o.id ? "处理中…" : "确认到账 \(money(o.amount))")
+                                                        .font(.system(size: 15, weight: .semibold))
+                                                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                                }.buttonStyle(.borderedProminent).tint(greenInk)
+                                                .disabled(busyId != nil)
+                                                Button {
+                                                    confirmAction = "reject"; confirmTarget = o
+                                                } label: {
+                                                    Text("未到账/拒绝")
+                                                        .font(.system(size: 15, weight: .semibold))
+                                                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                                }.buttonStyle(.bordered).tint(.red)
+                                                .disabled(busyId != nil)
+                                            }
+                                        }.padding(.vertical, 8)
+                                        if i < d.pendingReview.count - 1 { Divider() }
+                                    }
+                                }
+                            }
                         }
                         orderCard("待付款", d.pendingPayment, empty: "没有待付款订单", showId: true)
                         GlassCard {
@@ -2573,6 +2660,44 @@ struct SlsmsView: View {
                     }
                 }.padding(.horizontal, Layout.page).padding(.vertical, Layout.page)
             }.refreshable { await load() }
+        }
+        .confirmationDialog(
+            confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
+            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let o = confirmTarget {
+                Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : "确认拒绝",
+                       role: confirmAction == "confirm" ? nil : .destructive) {
+                    let target = o; let act = confirmAction; confirmTarget = nil
+                    doAction(target, act)
+                }
+            }
+            Button("取消", role: .cancel) { confirmTarget = nil }
+        } message: {
+            if let o = confirmTarget {
+                Text("订单 \(o.id) · \(money(o.amount))。\(confirmAction == "confirm" ? "放行后余额直接加到买家账户，同一单不会重复加。" : "拒绝后买家会收到未到账通知。")")
+            }
+        }
+        .sheet(item: $proofOrder) { o in
+            NavigationStack {
+                ScrollView([.vertical, .horizontal]) {
+                    AsyncImage(url: proofURL(o.id)) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFit()
+                        } else if phase.error != nil {
+                            Text("截图加载失败，关闭后重试").foregroundColor(muted).padding()
+                        } else { ProgressView().padding() }
+                    }
+                }
+                .navigationTitle("支付截图 · \(o.id)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("关闭") { proofOrder = nil }
+                    }
+                }
+            }
         }
         .task { if active { await load() } }
         .onChange(of: active) { isActive in

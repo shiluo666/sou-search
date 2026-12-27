@@ -200,8 +200,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				DD0000000000000000000096 /* FuyaoAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000097 /* FuyaoAPI.swift */; };
-		DD0000000000000000000004 /* Assets.xcassets in Resources */,
+				DD0000000000000000000004 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

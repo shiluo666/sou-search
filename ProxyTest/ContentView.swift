@@ -49,7 +49,7 @@ final class DiagTester: ObservableObject {
         comps.queryItems = [
             URLQueryItem(name: "src", value: "fuyao-diag-app"),
             URLQueryItem(name: "stage", value: "\(stage)"),
-            URLQueryItem(name: "v", value: "1.0.6"),
+            URLQueryItem(name: "v", value: "1.0.7"),
             URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
         ]
         guard let url = comps.url else { return }

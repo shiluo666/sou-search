@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.6"),
+            URLQueryItem(name: "v", value: "1.0.7"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -51,7 +51,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.6"),
+            URLQueryItem(name: "v", value: "1.0.7"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 3)
@@ -125,12 +125,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private func libboxSetupOnly() throws {
         let fm = FileManager.default
         let home = NSHomeDirectory()
-        let basePath = home + "/Library/Caches/sing-box"
-        let workingPath = basePath + "/working"
-        let tempPath = NSTemporaryDirectory() + "sing-box"
+        // 路径必须够短：command.sock 全路径超 iOS unix socket 上限 104 字符
+        // 会 bind: invalid argument（2026-12-27 真机实测 117 字符失败）。
+        let basePath = home + "/sb"
+        let workingPath = basePath + "/w"
+        let tempPath = basePath + "/t"
         for dir in [basePath, workingPath, tempPath] {
             try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
+        TunnelStage.write(stage: "basePath=\(basePath) len=\(basePath.count) sockLen=\(basePath.count + 13)")
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath
@@ -160,12 +163,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startService(config: String) throws {
         let fm = FileManager.default
         let home = NSHomeDirectory()
-        let basePath = home + "/Library/Caches/sing-box"
-        let workingPath = basePath + "/working"
-        let tempPath = NSTemporaryDirectory() + "sing-box"
+        // 路径必须够短：command.sock 全路径超 iOS unix socket 上限 104 字符
+        // 会 bind: invalid argument（2026-12-27 真机实测 117 字符失败）。
+        let basePath = home + "/sb"
+        let workingPath = basePath + "/w"
+        let tempPath = basePath + "/t"
         for dir in [basePath, workingPath, tempPath] {
             try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
+        TunnelStage.write(stage: "basePath=\(basePath) len=\(basePath.count) sockLen=\(basePath.count + 13)")
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath

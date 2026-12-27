@@ -548,11 +548,30 @@ final class VPNManager: ObservableObject {
     private func refresh() {
         let old = status
         status = manager?.connection.status ?? .invalid
-        if old == .connecting && status == .disconnected {
+        if old != status {
+            LogStore.shared.add("VPN状态 \(old.rawValue)→\(status.rawValue)（\(statusText)）")
+        }
+        if (old == .connecting || old == .reasserting) && status == .disconnected {
             message = "连接失败，正在读取隧道错误…"
-            fetchTunnelMessage { [weak self] text in
-                self?.message = text
-                LogStore.shared.add(text)
+            // 先读系统记录的断开错误（扩展进程已退出时这是唯一真实原因），
+            // 再读 App Group 共享日志的最后 stage。
+            if #available(iOS 16.0, *), let conn = manager?.connection {
+                conn.fetchLastDisconnectError { [weak self] err in
+                    DispatchQueue.main.async {
+                        let shared = UserDefaults(suiteName: "group.com.shiluo.fuyaopro")?
+                            .string(forKey: "tunnel.last") ?? "共享日志为空（App Group 没生效或扩展根本没启动）"
+                        let sys = err.map { "系统断开错误 \(($0 as NSError).domain) code=\(($0 as NSError).code) \($0.localizedDescription)" }
+                            ?? "系统无断开错误记录"
+                        let text = "连接失败：\(sys)；隧道最后记录：\(shared)"
+                        self?.message = text
+                        LogStore.shared.add(text)
+                    }
+                }
+            } else {
+                fetchTunnelMessage { [weak self] text in
+                    self?.message = text
+                    LogStore.shared.add(text)
+                }
             }
         }
     }
@@ -618,11 +637,15 @@ final class VPNManager: ObservableObject {
                 m.localizedDescription = "扶摇Pro"
                 m.isEnabled = true
                 self.manager = m
+                if let d = UserDefaults(suiteName: "group.com.shiluo.fuyaopro") {
+                    d.removeObject(forKey: "tunnel.last")
+                    d.synchronize()
+                }
                 m.saveToPreferences { [weak self] saveError in
                     DispatchQueue.main.async {
                         guard let self else { return }
                         if let saveError {
-                            self.message = "保存失败：\(saveError.localizedDescription)"
+                            self.message = "保存失败：\((saveError as NSError).domain) code=\((saveError as NSError).code) \(saveError.localizedDescription)"
                             LogStore.shared.add(self.message)
                             return
                         }
@@ -634,7 +657,7 @@ final class VPNManager: ObservableObject {
                                     self?.message = "正在连接「\(node.name)」"
                                     LogStore.shared.add("连接「\(node.name)」（\(mode) 模式）")
                                 } catch {
-                                    self?.message = "连接失败：\(error.localizedDescription)"
+                                    self?.message = "启动失败：\((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                                     LogStore.shared.add(self?.message ?? "连接失败")
                                 }
                                 self?.refresh()
@@ -647,21 +670,29 @@ final class VPNManager: ObservableObject {
     }
 
     private var pollCount = 0
+    private var lastPollText = ""
     func pollTunnelStage() {
         pollCount = 0
+        lastPollText = ""
         pollOnce()
     }
     private func pollOnce() {
-        guard pollCount < 15, status == .connecting || status == .reasserting || pollCount == 0 else { return }
+        let live = manager?.connection.status ?? .invalid
+        guard pollCount < 20, live == .connecting || live == .reasserting || pollCount == 0 else { return }
         pollCount += 1
+        let shared = UserDefaults(suiteName: "group.com.shiluo.fuyaopro")?
+            .string(forKey: "tunnel.last") ?? ""
         fetchTunnelMessage { [weak self] text in
             guard let self else { return }
-            if text.contains("error=") {
-                self.message = "隧道错误：\(text)"
-                LogStore.shared.add(self.message)
+            let combined = shared.isEmpty ? text : "共享日志 \(shared)；\(text)"
+            if combined != self.lastPollText {
+                self.lastPollText = combined
+                LogStore.shared.add("隧道状态 \(combined)")
+            }
+            if combined.contains("error=") && !combined.contains("无响应") {
+                self.message = "隧道错误：\(combined)"
                 return
             }
-            LogStore.shared.add("隧道状态 \(text)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.pollOnce() }
         }
     }
@@ -676,11 +707,12 @@ final class VPNManager: ObservableObject {
             try session.sendProviderMessage(Data("status".utf8)) { data in
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 DispatchQueue.main.async {
-                    done(text.isEmpty ? "隧道没有报错记录" : "隧道最近错误：\(text)")
+                    // nil/空回复 = 扩展进程没在跑或已退出，不是“没有错误”
+                    done(text.isEmpty ? "扩展无响应（进程未启动或已退出）" : "隧道最近错误：\(text)")
                 }
             }
         } catch {
-            done("读取隧道状态失败：\(error.localizedDescription)")
+            done("读取隧道状态失败：\((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)")
         }
     }
 

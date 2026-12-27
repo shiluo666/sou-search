@@ -30,46 +30,57 @@ struct FYGlass: ViewModifier {
     var cornerRadius: CGFloat
     var strong: Bool = false
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if strong {
-            // 真 Liquid Glass 只给底部导航/连接球/toast 等少数悬浮元素：
-            // 全屏每张卡都 glassEffect + 大阴影是真机卡顿元凶（2026-12-28）。
-            if #available(iOS 26.0, *) {
-                content
-                    .background(
-                        LinearGradient(colors: [Color.white.opacity(0.13),
-                                                Color.white.opacity(0.03),
-                                                Color.white.opacity(0.07)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: shape)
-                    .glassEffect(.regular, in: shape)
-                    .overlay(shape.stroke(
-                        LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10),
-                                                Color.white.opacity(0.22)],
-                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-            } else {
-                content
-                    .background(.ultraThinMaterial, in: shape)
-                    .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-            }
+            strongGlass(content)
         } else {
-            // 普通卡片：静态渐变 + 高光描边模拟玻璃，无实时模糊、无大阴影，
-            // 滚动时零离屏渲染，观感保留、流畅优先。
+            lightGlass(content)
+        }
+    }
+
+    // 真 Liquid Glass 只给底部导航/连接球/toast 等少数悬浮元素：
+    // 全屏每张卡都 glassEffect + 大阴影是真机卡顿元凶（2026-12-28）。
+    @ViewBuilder
+    private func strongGlass(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
             content
                 .background(
-                    LinearGradient(colors: [Color.white.opacity(0.10),
-                                            Color.white.opacity(0.04),
+                    LinearGradient(colors: [Color.white.opacity(0.13),
+                                            Color.white.opacity(0.03),
                                             Color.white.opacity(0.07)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: shape)
+                .glassEffect(.regular, in: shape)
                 .overlay(shape.stroke(
-                    LinearGradient(colors: [Color.white.opacity(0.38), Color.white.opacity(0.10),
-                                            Color.white.opacity(0.18)],
+                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10),
+                                            Color.white.opacity(0.22)],
                                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
         }
+    }
+
+    // 普通卡片：静态渐变 + 高光描边模拟玻璃，无实时模糊、无大阴影，
+    // 滚动时零离屏渲染，观感保留、流畅优先。
+    @ViewBuilder
+    private func lightGlass(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(
+                LinearGradient(colors: [Color.white.opacity(0.10),
+                                        Color.white.opacity(0.04),
+                                        Color.white.opacity(0.07)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: shape)
+            .overlay(shape.stroke(
+                LinearGradient(colors: [Color.white.opacity(0.38), Color.white.opacity(0.10),
+                                        Color.white.opacity(0.18)],
+                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
     }
 }
 

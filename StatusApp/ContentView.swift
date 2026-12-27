@@ -2575,7 +2575,7 @@ struct SlsmsView: View {
             }.refreshable { await load() }
         }
         .task { if active { await load() } }
-        .onChange(of: active) { _, isActive in
+        .onChange(of: active) { isActive in
             if isActive { Task { await load() } }
         }
     }

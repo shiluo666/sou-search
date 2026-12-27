@@ -384,7 +384,7 @@ struct ContentView: View {
             SearchView(store: store).opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2)
             SitesView(store: store).opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3)
             FuyaoView().opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)
-            SlsmsView(active: tab == 5).opacity(tab == 5 ? 1 : 0).allowsHitTesting(tab == 5)
+            SlsmsView(active: tab == 5).equatable().opacity(tab == 5 ? 1 : 0).allowsHitTesting(tab == 5)
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 0) {
@@ -2640,7 +2640,65 @@ struct SlsmsData: Decodable {
     let upstream: Upstream
 }
 
-struct SlsmsView: View {
+// 付款截图: 按订单号稳定加载一次并缓存。旧写法在 body 里现签 URL(t 每秒变),
+// 全局 3 秒刷新一重绘 AsyncImage 就换新 URL 反复重下, 永远转圈还拖卡整页。
+struct SlsmsProofImage: View {
+    let orderId: String
+    let large: Bool
+    let makeURL: () -> URL?
+    var onTap: (() -> Void)? = nil
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+    private static let cache = NSCache<NSString, UIImage>()
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(maxHeight: large ? nil : 220)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .onTapGesture { onTap?() }
+            } else if failed {
+                VStack(spacing: 8) {
+                    Text("截图加载失败（可能已过期）")
+                        .font(.system(size: 13)).foregroundColor(muted)
+                    Button("重试加载") { failed = false; attempt += 1 }
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                .background(Color.black.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 18)
+            }
+        }
+        .task(id: "\(orderId)-\(attempt)") { await loadOnce() }
+    }
+    func loadOnce() async {
+        if let hit = Self.cache.object(forKey: orderId as NSString) { image = hit; return }
+        guard let url = makeURL() else { failed = true; return }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 15
+        req.setValue("StatusApp/1.10.8", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200, let img = UIImage(data: d) else { failed = true; return }
+            Self.cache.setObject(img, forKey: orderId as NSString)
+            image = img
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
+struct SlsmsView: View, Equatable {
+    // 父视图被全局 Store 每 3 秒刷新重绘时, 接码页输入没变就不重跑 body
+    static func == (a: SlsmsView, b: SlsmsView) -> Bool { a.active == b.active }
     let active: Bool
     @AppStorage("fuyaoToken") private var token = ""
     @AppStorage("fuyaoSession") private var session = ""
@@ -2652,6 +2710,7 @@ struct SlsmsView: View {
     @State private var confirmTarget: SlsmsData.Order?
     @State private var confirmAction = "confirm"
     @State private var proofOrder: SlsmsData.Order?
+    @State private var lastLoadAt: Date?
 
     func signed(_ path: String, _ canon: String, _ query: String) -> URL? {
         let t = String(Int(Date().timeIntervalSince1970))
@@ -2677,24 +2736,26 @@ struct SlsmsView: View {
                 } else { actionText = "处理结果解析失败，下拉刷新核对" }
             } catch { actionText = "网络失败，下拉刷新核对订单状态" }
             busyId = nil
-            await load()
+            await load(force: true)
         }
     }
 
-    func load() async {
+    func load(force: Bool = false) async {
         guard !session.isEmpty || !token.isEmpty else {
             errorText = "还没登录：先去扶摇页输入管理密码登录一次，再回来下拉刷新"
             return
         }
         guard !loading else { return }
+        // 节流: 切页签/轮询触发的重复加载 10 秒内只跑一次; 下拉和操作后 force
+        if !force, data != nil, let lastLoadAt, Date().timeIntervalSince(lastLoadAt) < 10 { return }
         loading = true; defer { loading = false }
         let t = String(Int(Date().timeIntervalSince1970))
         let key = SymmetricKey(data: Data((session.isEmpty ? token : session).utf8))
         let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)/slsms".utf8), using: key)
             .map { String(format: "%02x", $0) }.joined()
         guard let url = URL(string: "https://status.shiluo.net/api/fuyao-admin/slsms?t=\(t)&s=\(sig)") else { return }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-        req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
+        req.setValue("StatusApp/1.10.8", forHTTPHeaderField: "User-Agent")
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -2702,7 +2763,7 @@ struct SlsmsView: View {
                 errorText = "登录失效，去扶摇页重新输入管理密码"; session = ""; return
             }
             if let decoded = try? JSONDecoder().decode(SlsmsData.self, from: d), decoded.ok {
-                data = decoded; errorText = nil
+                data = decoded; errorText = nil; lastLoadAt = Date()
             } else if data == nil {
                 errorText = "接码数据加载失败（HTTP \(code)），下拉重试"
             }
@@ -2820,23 +2881,9 @@ struct SlsmsView: View {
                                                     .background(Color.black.opacity(0.05))
                                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                             } else {
-                                            Button { proofOrder = o } label: {
-                                                AsyncImage(url: proofURL(o.id)) { phase in
-                                                    if let img = phase.image {
-                                                        img.resizable().scaledToFit()
-                                                            .frame(maxHeight: 220)
-                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                                                    } else if phase.error != nil {
-                                                        Text("截图加载失败，点重试")
-                                                            .font(.system(size: 13)).foregroundColor(muted)
-                                                            .frame(maxWidth: .infinity).padding(.vertical, 18)
-                                                            .background(Color.black.opacity(0.05))
-                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                                                    } else {
-                                                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 18)
-                                                    }
-                                                }
-                                            }.buttonStyle(.plain)
+                                            SlsmsProofImage(orderId: o.id, large: false,
+                                                            makeURL: { proofURL(o.id) },
+                                                            onTap: { proofOrder = o })
                                             }
                                             Text(o.hasProof == false ? "这单没有付款截图，核对到账记录后再放行" : "点截图看大图，核对金额和备注订单号后再放行")
                                                 .font(.system(size: 12)).foregroundColor(muted)
@@ -2901,12 +2948,11 @@ struct SlsmsView: View {
                         Text("加载中…").foregroundColor(muted)
                     }
                 }.padding(.horizontal, Layout.page).padding(.top, Layout.page).padding(.bottom, 96)
-            }.refreshable { await load() }
+            }.refreshable { await load(force: true) }
         }
-        .confirmationDialog(
+        .alert(
             confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
-            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } }),
-            titleVisibility: .visible
+            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } })
         ) {
             if let o = confirmTarget {
                 Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : "确认拒绝",
@@ -2924,13 +2970,8 @@ struct SlsmsView: View {
         .sheet(item: $proofOrder) { o in
             NavigationStack {
                 ScrollView([.vertical, .horizontal]) {
-                    AsyncImage(url: proofURL(o.id)) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFit()
-                        } else if phase.error != nil {
-                            Text("截图加载失败，关闭后重试").foregroundColor(muted).padding()
-                        } else { ProgressView().padding() }
-                    }
+                    SlsmsProofImage(orderId: o.id, large: true,
+                                    makeURL: { proofURL(o.id) })
                 }
                 .navigationTitle("支付截图 · \(o.id)")
                 .navigationBarTitleDisplayMode(.inline)
@@ -2941,11 +2982,16 @@ struct SlsmsView: View {
                 }
             }
         }
-        .task { if active { await load() } }
-        .onChange(of: active) { isActive in
-            if isActive { Task { await load() } }
+        .task(id: active) {
+            guard active else { return }
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await load()
+            }
         }
     }
 }
 
-// build trigger v1.10.7 fuyao pay review
+// build trigger v1.10.8 slsms lag/proof/alert fix

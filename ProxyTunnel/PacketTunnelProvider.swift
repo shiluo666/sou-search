@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"),
+            URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -47,15 +47,18 @@ enum TunnelBeacon {
     /// 只给 failed 用：短等 0.5 秒确保进程退出前大概率发出。
     /// startTunnel/started/openTun 一律异步 send 不阻塞——2026-12-27 真机
     /// 已连通后用户反馈点连接卡一下，三处串行等 HTTP 往返就是卡顿源。
-    static func sendAndWait(_ stage: String) {
+    static func sendAndWait(_ stage: String, error: String = "") {
         let bundle = Bundle.main.bundleIdentifier ?? "?"
         var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
         comps.queryItems = [
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"),
+            URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"),
         ]
+        if !error.isEmpty {
+            comps.queryItems?.append(URLQueryItem(name: "e", value: String(error.prefix(120))))
+        }
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 1)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -96,7 +99,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             } catch {
                 self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                 TunnelStage.write(stage: "failed", error: self.lastError)
-                TunnelBeacon.sendAndWait("failed")
+                TunnelBeacon.sendAndWait("failed", error: self.lastError)
                 NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
                 self.stopService()
                 completionHandler(NSError(domain: "FuyaoTunnel", code: (error as NSError).code,
@@ -164,8 +167,53 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         TunnelStage.write(stage: "service-start-or-reload")
         let override = LibboxOverrideOptions()
         override.autoRedirect = false
-        try server.startOrReloadService(config, options: override)
+        let resolved = resolveRulesets(config: config, dir: basePath)
+        do {
+            try server.startOrReloadService(resolved, options: override)
+        } catch {
+            // 规则集文件异常绝不能让连接整体失败：剥掉 rule_set 与引用它的
+            // 规则（兜底国内域名表还在）重试一次。
+            TunnelStage.write(stage: "ruleset-retry", error: error.localizedDescription)
+            TunnelBeacon.send("ruleset-retry")
+            try server.startOrReloadService(stripRulesets(config: resolved), options: override)
+        }
         server.writeMessage(4, message: "(packet-tunnel) sing-box started, version \(LibboxVersion())")
+    }
+
+    /// 把配置里的规则集占位符换成本地内嵌 .srs 路径；写出失败则剥掉规则集。
+    private func resolveRulesets(config: String, dir: String) -> String {
+        guard config.contains("__FY_GEOSITE_CN__") else { return config }
+        guard let (geo, ip) = EmbeddedRulesets.write(to: dir) else {
+            TunnelStage.write(stage: "ruleset-write-failed")
+            return stripRulesets(config: config)
+        }
+        TunnelStage.write(stage: "ruleset-local")
+        return config
+            .replacingOccurrences(of: "__FY_GEOSITE_CN__", with: geo)
+            .replacingOccurrences(of: "__FY_GEOIP_CN__", with: ip)
+    }
+
+    /// 剥掉 rule_set 定义及 route/dns 里引用 rule_set 的规则，关 cache_file。
+    private func stripRulesets(config: String) -> String {
+        guard let data = config.data(using: .utf8),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return config }
+        if var route = root["route"] as? [String: Any] {
+            route.removeValue(forKey: "rule_set")
+            if let rules = route["rules"] as? [[String: Any]] {
+                route["rules"] = rules.filter { $0["rule_set"] == nil }
+            }
+            root["route"] = route
+        }
+        if var dns = root["dns"] as? [String: Any],
+           let rules = dns["rules"] as? [[String: Any]] {
+            dns["rules"] = rules.filter { $0["rule_set"] == nil }
+            root["dns"] = dns
+        }
+        root["experimental"] = ["cache_file": ["enabled": false]]
+        guard let out = try? JSONSerialization.data(withJSONObject: root),
+              let s = String(data: out, encoding: .utf8) else { return config }
+        return s
     }
 
     private func stopService() {
@@ -211,7 +259,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let override = LibboxOverrideOptions()
         override.autoRedirect = false
-        try server.startOrReloadService(config, options: override)
+        let dir = (try? makeLibboxPaths().base) ?? NSHomeDirectory() + "/tmp"
+        try server.startOrReloadService(resolveRulesets(config: config, dir: dir), options: override)
     }
 
     func requestStop() {

@@ -37,17 +37,16 @@ enum SingBoxConfig {
             route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "proxy"
         default: // rule：geosite-cn/geoip-cn + 兜底域名直连，其余走节点
-            // 规则集 SagerNet 官方 .srs 经 jsdelivr（国内可达），直连下载；
-            // cache_file 开启后下载一次缓存复用。首次下载失败 sing-box 会
-            // 中止启动，故 download_detour 用 direct + jsdelivr 降风险，
-            // 兜底域名保证规则集内容为空/过期时抖音等仍直连。
+            // 规则集内嵌本地文件（见下），兜底域名保证规则集不可用时
+            // 抖音微信等仍直连。
+            // 规则集内嵌在扩展里（EmbeddedRulesets），扩展启动时把占位符
+            // 换成本地 .srs 路径走 local rule_set。remote 下载在真机上
+            // 首次连接失败会中止 sing-box 启动（2026-12-28 真机实锤），不用。
             route["rule_set"] = [
-                ["type": "remote", "tag": "geosite-cn", "format": "binary",
-                 "url": "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs",
-                 "download_detour": "direct", "update_interval": "7d"],
-                ["type": "remote", "tag": "geoip-cn", "format": "binary",
-                 "url": "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs",
-                 "download_detour": "direct", "update_interval": "7d"],
+                ["type": "local", "tag": "geosite-cn", "format": "binary",
+                 "path": "__FY_GEOSITE_CN__"],
+                ["type": "local", "tag": "geoip-cn", "format": "binary",
+                 "path": "__FY_GEOIP_CN__"],
             ]
             route["rules"] = [
                 ["action": "sniff"],

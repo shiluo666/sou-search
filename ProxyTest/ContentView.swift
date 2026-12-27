@@ -5,7 +5,7 @@ import UIKit
 
 // 扶摇 Pro 合一版一期（iOS）：登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
-// 视觉：液态玻璃版（v1.3.1）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
+// 视觉：液态玻璃版（v1.3.2，整体缩小一档）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
 
 // MARK: - 主题（深墨绿，紧凑协调）
 
@@ -756,7 +756,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -1163,7 +1163,7 @@ struct ContentView: View {
             .padding(.top, 6)
             VStack {
                 Spacer()
-                tabBar.padding(.horizontal, 22).padding(.bottom, 14)
+                tabBar.padding(.horizontal, 28).padding(.bottom, 10)
             }
             if !toast.isEmpty {
                 VStack {
@@ -1172,7 +1172,7 @@ struct ContentView: View {
                         .padding(.horizontal, 19).padding(.vertical, 12)
                         .fyGlassStrong(cornerRadius: 24)
                         .foregroundColor(FY.text)
-                        .padding(.bottom, 104)
+                        .padding(.bottom, 86)
                 }
                 .transition(.opacity)
             }
@@ -1181,9 +1181,9 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            FuyaoLogoView(size: 44, cornerRadius: 14)
+            FuyaoLogoView(size: 38, cornerRadius: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text("扶摇Pro").font(.system(size: 17, weight: .semibold)).foregroundColor(FY.text)
+                Text("扶摇Pro").font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
                 Text(store.session?.user.email ?? "手动模式（未登录）")
                     .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
             }
@@ -1197,13 +1197,13 @@ struct ContentView: View {
                             .font(.system(size: 17, weight: .semibold)).foregroundColor(FY.text)
                     }
                 }
-                .frame(width: 46, height: 46).fyCard(cornerRadius: 23)
+                .frame(width: 40, height: 40).fyCard(cornerRadius: 20)
             }
             .disabled(store.refreshing)
             Button { showImport = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .semibold)).foregroundColor(FY.text)
-                    .frame(width: 46, height: 46).fyCard(cornerRadius: 23)
+                    .frame(width: 40, height: 40).fyCard(cornerRadius: 20)
             }
         }
         .padding(.bottom, 10)
@@ -1224,7 +1224,7 @@ struct ContentView: View {
 
     private var homePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 13) {
+            VStack(spacing: 11) {
                 if store.sessionExpired {
                     banner("登录已失效，流量/到期是缓存数据", actionTitle: "重新登录") {
                         showLoginAgain = true
@@ -1237,7 +1237,7 @@ struct ContentView: View {
                 quickNodeCard
                 Text("基于开源内核深度定制 · 节点由扶摇账号自动下发")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.bottom, 104)
+                    .padding(.bottom, 86)
             }
         }
     }
@@ -1278,7 +1278,7 @@ struct ContentView: View {
                 manualModePrompt
             }
         }
-        .padding(16).fyCard(cornerRadius: 26)
+        .padding(14).fyCard(cornerRadius: 22)
     }
 
     private var manualModePrompt: some View {
@@ -1318,7 +1318,7 @@ struct ContentView: View {
     /// 我的页账号玻璃卡：头像 logo、邮箱、有效/未生效徽章（按真实状态）
     private var meAccountCard: some View {
         HStack(spacing: 13) {
-            FuyaoLogoView(size: 52, cornerRadius: 16)
+            FuyaoLogoView(size: 46, cornerRadius: 14)
             if let user = store.session?.user {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(user.email)
@@ -1347,7 +1347,7 @@ struct ContentView: View {
                     .background(FY.accent, in: Capsule())
             }
         }
-        .padding(16).fyCard(cornerRadius: 28)
+        .padding(14).fyCard(cornerRadius: 24)
     }
 
     /// 我的页套餐流量卡（预览 400GB 大卡）
@@ -1357,7 +1357,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(formatGb(user.trafficTotalGb))
-                            .font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                            .font(.system(size: 27, weight: .bold)).foregroundColor(FY.text)
                         Text("GB").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.muted)
                     }
                     Text("套餐流量").font(.system(size: 12)).foregroundColor(FY.muted)
@@ -1379,7 +1379,7 @@ struct ContentView: View {
             }
             .font(.system(size: 12)).foregroundColor(FY.muted)
         }
-        .padding(16).fyCard(cornerRadius: 28)
+        .padding(14).fyCard(cornerRadius: 24)
     }
 
     private func planDisplayLabel(_ user: FuyaoUser) -> String {
@@ -1403,13 +1403,13 @@ struct ContentView: View {
                     // 外圈玻璃环
                     Circle()
                         .fill(Color.white.opacity(0.06))
-                        .frame(width: 198, height: 198)
-                        .modifier(FYGlass(cornerRadius: 99, strong: true))
+                        .frame(width: 156, height: 156)
+                        .modifier(FYGlass(cornerRadius: 78, strong: true))
                     // 连接中脉冲圈
                     if vpn.pendingStart || vpn.status == .connecting || vpn.status == .reasserting {
                         Circle()
                             .stroke(FY.accent.opacity(0.65), lineWidth: 1.5)
-                            .frame(width: 198, height: 198)
+                            .frame(width: 156, height: 156)
                             .scaleEffect(pulse ? 1.22 : 1.0)
                             .opacity(pulse ? 0 : 0.85)
                             .animation(.easeOut(duration: 1.05).repeatForever(autoreverses: false), value: pulse)
@@ -1426,28 +1426,28 @@ struct ContentView: View {
                                 : [Color.white.opacity(0.38), Color.white.opacity(0.20),
                                    Color.white.opacity(0.12)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 144, height: 144)
+                        .frame(width: 114, height: 114)
                         .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
                         .overlay(
                             Ellipse().fill(Color.white.opacity(vpn.isOn ? 0.42 : 0.26))
-                                .frame(width: 96, height: 52)
+                                .frame(width: 74, height: 40)
                                 .blur(radius: 14)
-                                .offset(y: -40))
+                                .offset(y: -30))
                         .shadow(color: vpn.isOn ? FY.accentDeep.opacity(0.55) : .black.opacity(0.4),
                                 radius: 26, y: 16)
                     Image(systemName: "power")
-                        .font(.system(size: 50, weight: .semibold))
+                        .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(.white.opacity(vpn.isOn ? 1 : 0.85))
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
                 }
-                .frame(width: 210, height: 210)
+                .frame(width: 166, height: 166)
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(vpn.isOn ? "断开连接" : "连接")
             Text(vpn.statusText)
-                .font(.system(size: 27, weight: .bold)).foregroundColor(FY.text)
-                .padding(.top, 14)
+                .font(.system(size: 22, weight: .bold)).foregroundColor(FY.text)
+                .padding(.top, 8)
             if vpn.status == .connected, let since = vpn.connectedSince {
                 TimelineView(.periodic(from: since, by: 1)) { ctx in
                     Text("\(durationText(since: since, now: ctx.date)) · \(modeName)")
@@ -1461,7 +1461,7 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
+        .padding(.vertical, 8)
     }
 
     private var currentNodeCard: some View {
@@ -1471,7 +1471,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("当前节点").font(.system(size: 12)).foregroundColor(FY.muted)
                     Text(store.selected?.name ?? "未选择")
-                        .font(.system(size: 17, weight: .semibold)).foregroundColor(FY.text).lineLimit(1)
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text).lineLimit(1)
                 }
                 Spacer()
                 if let sel = store.selected, let ms = store.latencies[sel.id] {
@@ -1485,8 +1485,8 @@ struct ContentView: View {
                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
                     .foregroundColor(FY.faint)
             }
-            .padding(.horizontal, 17).padding(.vertical, 15)
-            .fyCard(cornerRadius: 26)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .fyCard(cornerRadius: 22)
             .contentShape(RoundedRectangle(cornerRadius: 26))
         }
         .buttonStyle(.plain)
@@ -1497,8 +1497,8 @@ struct ContentView: View {
         let tint: Color = code == "JP" ? Color(red: 1, green: 0.45, blue: 0.45)
             : code == "US" ? Color(red: 0.45, green: 0.72, blue: 1) : FY.accent
         return Text(code)
-            .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
-            .frame(width: 44, height: 44)
+            .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+            .frame(width: 38, height: 38)
             .background(LinearGradient(colors: [tint.opacity(0.55), tint.opacity(0.20)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: Circle())
@@ -1519,11 +1519,11 @@ struct ContentView: View {
             ForEach([("rule", "规则", "RULE"), ("global", "全局", "GLOBAL"), ("direct", "直连", "DIRECT")], id: \.0) { item in
                 Button { switchMode(item.0) } label: {
                     VStack(spacing: 1) {
-                        Text(item.1).font(.system(size: 16, weight: .semibold))
+                        Text(item.1).font(.system(size: 14, weight: .semibold))
                         Text(item.2).font(.system(size: 10, weight: .semibold)).opacity(0.75)
                     }
                     .foregroundColor(store.mode == item.0 ? .white : FY.muted)
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
                     .background {
                         if store.mode == item.0 {
                             Capsule()
@@ -1540,8 +1540,8 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(5)
-        .fyCard(cornerRadius: 32)
+        .padding(4)
+        .fyCard(cornerRadius: 26)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: store.mode)
     }
 
@@ -1625,7 +1625,7 @@ struct ContentView: View {
             }
             .padding(.top, 2)
         }
-        .padding(16).fyCard(cornerRadius: 26)
+        .padding(14).fyCard(cornerRadius: 22)
     }
 
     private func testAllNodes() {
@@ -1671,7 +1671,7 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("节点").font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                        Text("节点").font(.system(size: 26, weight: .bold)).foregroundColor(FY.text)
                         Text("\(store.nodes.count) 个节点 · 当前 \(store.selected?.name ?? "未选择")")
                             .font(.system(size: 13)).foregroundColor(FY.muted).lineLimit(1)
                     }
@@ -1754,7 +1754,7 @@ struct ContentView: View {
                 }
                 Text("延迟为最近一次测速结果 · 长按节点：测速 / 二维码 / 复制 / 删除")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.top, 2).padding(.bottom, 104)
+                    .padding(.top, 2).padding(.bottom, 86)
             }
         }
     }
@@ -1766,7 +1766,7 @@ struct ContentView: View {
                 regionChip(node)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(node.name).font(.system(size: 16, weight: .semibold))
+                        Text(node.name).font(.system(size: 15, weight: .semibold))
                             .foregroundColor(FY.text).lineLimit(1)
                         Text(node.sourceLabel)
                             .font(.system(size: 10, weight: .semibold))
@@ -1798,7 +1798,7 @@ struct ContentView: View {
                         .shadow(color: FY.accentDeep.opacity(0.55), radius: 7, y: 3)
                 }
             }
-            .padding(.horizontal, 13).padding(.vertical, compact ? 10 : 12)
+            .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 10)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
@@ -1843,7 +1843,7 @@ struct ContentView: View {
     /// 副标题「协议 · 传输」按节点链接真实类型：Hy2 走 UDP，VLESS/Trojan 看 type
     /// 参数（默认 TCP），SS 双栈；查不到（未识别链接）才保留地址。
     private func transportLabel(_ node: NodeItem) -> String {
-        guard node.recognized, let sep = node.raw.range(of: "://") else { return node.address }
+        guard node.recognized, let sep = node.raw.range(of: "://") else { return node.proto }
         let scheme = String(node.raw[..<sep.lowerBound]).lowercased()
         let type = URLComponents(string: node.raw)?.queryItems?
             .first { $0.name.lowercased() == "type" }?.value?.lowercased() ?? ""
@@ -1856,7 +1856,7 @@ struct ContentView: View {
         case "ss":
             return "\(node.proto) · TCP/UDP"
         default:
-            return node.address
+            return node.proto
         }
     }
 
@@ -1915,7 +1915,7 @@ struct ContentView: View {
                     Text("还没有日志，登录、拉节点、连接、测速都会记在这里")
                         .font(.system(size: 12)).foregroundColor(FY.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16).fyCard(cornerRadius: 26)
+                        .padding(14).fyCard(cornerRadius: 22)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(logs.entries) { entry in
@@ -1937,7 +1937,7 @@ struct ContentView: View {
                 }
                 Text("隧道内核日志在系统扩展里，这里记录 App 侧操作与隧道最近错误")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.bottom, 104)
+                    .padding(.bottom, 86)
             }
         }
     }
@@ -1947,7 +1947,7 @@ struct ContentView: View {
     private var mePage: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 12) {
-                Text("我的").font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                Text("我的").font(.system(size: 27, weight: .bold)).foregroundColor(FY.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
                 if store.sessionExpired {
@@ -2039,7 +2039,7 @@ struct ContentView: View {
     }
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
     }
 
     /// 上次账号刷新时间（session 落盘时刻），无记录不显示
@@ -2159,7 +2159,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(16).fyCard(cornerRadius: 26)
+        .padding(14).fyCard(cornerRadius: 22)
     }
 
     private func hostOf(_ s: String) -> String {
@@ -2185,11 +2185,11 @@ struct ContentView: View {
             ForEach(FYTab.allCases, id: \.self) { t in
                 Button { tab = t } label: {
                     VStack(spacing: 2) {
-                        Image(systemName: t.icon).font(.system(size: 21))
-                        Text(t.rawValue).font(.system(size: 12, weight: .semibold))
+                        Image(systemName: t.icon).font(.system(size: 18))
+                        Text(t.rawValue).font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundColor(tab == t ? .white : FY.muted)
-                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    .frame(maxWidth: .infinity).padding(.vertical, 7)
                     .background {
                         if tab == t {
                             Capsule()
@@ -2206,8 +2206,8 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(6)
-        .fyGlassStrong(cornerRadius: 36)
+        .padding(5)
+        .fyGlassStrong(cornerRadius: 30)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: tab)
     }
 }
@@ -2351,7 +2351,7 @@ struct CorePickerView: View {
                                     .font(.system(size: 11)).foregroundColor(FY.muted)
                             }
                         }
-                        .padding(16).fyCard(cornerRadius: 26)
+                        .padding(14).fyCard(cornerRadius: 22)
                     }
                     .buttonStyle(.plain)
                 }

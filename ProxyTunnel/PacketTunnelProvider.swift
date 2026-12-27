@@ -3,35 +3,65 @@ import Libbox
 import Network
 import NetworkExtension
 
-/// sing-box (Libbox) 内核接入（v1.2）：主 App 经 providerConfiguration 传配置 JSON，
+/// sing-box (Libbox) 内核接入：主 App 经 providerConfiguration 传配置 JSON，
 /// 扩展内启动 CommandServer，OpenTun 回调里设置系统隧道并把 tun fd 交给内核。
+/// v1.0.4 起不依赖 App Group：全能签重签常改 bundleId 且描述文件未必含
+/// group.com.shiluo.fuyaopro，带 application-groups 的 entitlements 与描述文件
+/// 对不上时扩展进程根本拉不起来（code=12、共享日志为空）。
+/// 状态只存扩展内存，经 handleAppMessage 回传；失败经 completionHandler 的
+/// NSError 回传，主 App 用 fetchLastDisconnectError 读到 stage+原因。
+enum TunnelStage {
+    private static let lock = NSLock()
+    private static var history: [String] = []
+    static func write(stage: String, error: String = "") {
+        let line = error.isEmpty ? "stage=\(stage)" : "stage=\(stage) error=\(error)"
+        lock.lock(); history.append(line); history = Array(history.suffix(30)); lock.unlock()
+        NSLog("[FuyaoTunnel] %@", line)
+    }
+    static func snapshot() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return history.isEmpty ? "stage=init" : history.joined(separator: " | ")
+    }
+}
+
 class PacketTunnelProvider: NEPacketTunnelProvider {
     private var commandServer: LibboxCommandServer?
     private var platformInterface: PlatformInterfaceImpl?
     private var lastError: String = ""
     private var stage: String = "init"
 
+    override init() {
+        super.init()
+        TunnelStage.write(stage: "provider-init bundle=\(Bundle.main.bundleIdentifier ?? "?")")
+    }
+
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
+        TunnelStage.write(stage: "startTunnel-entered")
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
-            completionHandler(NSError(domain: "ProxyTunnel", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里导入并选中节点"]))
+            TunnelStage.write(stage: "no-config", error: "providerConfiguration 里没有 config")
+            completionHandler(NSError(domain: "FuyaoTunnel", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里登录拉节点或手动导入并选中节点"]))
             return
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
                 self.stage = "starting"
+                TunnelStage.write(stage: "starting")
                 try self.startService(config: config)
                 self.stage = "started"
+                TunnelStage.write(stage: "started")
                 completionHandler(nil)
             } catch {
-                self.lastError = error.localizedDescription
-                NSLog("[ProxyTunnel] start failed: %@", self.lastError)
+                self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
+                TunnelStage.write(stage: "failed", error: self.lastError)
+                NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
                 self.stopService()
-                completionHandler(error)
+                completionHandler(NSError(domain: "FuyaoTunnel", code: (error as NSError).code,
+                    userInfo: [NSLocalizedDescriptionKey: "\(TunnelStage.snapshot())"] ))
             }
         }
     }
@@ -53,9 +83,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         setupOptions.debug = false
         setupOptions.oomKillerEnabled = true
         setupOptions.oomKillerDisabled = false
+        TunnelStage.write(stage: "libbox-setup")
         var setupError: NSError?
         guard LibboxSetup(setupOptions, &setupError) else {
-            throw setupError ?? NSError(domain: "ProxyTunnel", code: 4,
+            throw setupError ?? NSError(domain: "FuyaoTunnel", code: 4,
                 userInfo: [NSLocalizedDescriptionKey: "sing-box setup 失败"])
         }
 
@@ -63,11 +94,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         platformInterface = platform
         var serverError: NSError?
         guard let server = LibboxNewCommandServer(platform, platform, &serverError) else {
-            throw serverError ?? NSError(domain: "ProxyTunnel", code: 2,
+            throw serverError ?? NSError(domain: "FuyaoTunnel", code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "创建 sing-box 服务失败"])
         }
         commandServer = server
+        TunnelStage.write(stage: "command-server-start")
         try server.start()
+        TunnelStage.write(stage: "service-start-or-reload")
         let override = LibboxOverrideOptions()
         override.autoRedirect = false
         try server.startOrReloadService(config, options: override)
@@ -86,6 +119,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
+        TunnelStage.write(stage: "stopTunnel", error: "reason=\(reason.rawValue)")
         DispatchQueue.global().async { [weak self] in
             self?.stopService()
             completionHandler()
@@ -94,7 +128,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data,
                                    completionHandler: ((Data?) -> Void)?) {
-        let text = lastError.isEmpty ? "stage=\(stage)" : "stage=\(stage) error=\(lastError)"
+        let text = TunnelStage.snapshot() + (lastError.isEmpty ? "" : " | lastError=\(lastError)")
         completionHandler?(text.data(using: .utf8))
     }
 
@@ -111,7 +145,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         guard let config = proto?.providerConfiguration?["config"] as? String,
               let server = commandServer else {
-            throw NSError(domain: "ProxyTunnel", code: 3,
+            throw NSError(domain: "FuyaoTunnel", code: 3,
                 userInfo: [NSLocalizedDescriptionKey: "服务未启动或配置缺失"])
         }
         let override = LibboxOverrideOptions()
@@ -144,8 +178,9 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     // MARK: OpenTun
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
+        TunnelStage.write(stage: "openTun-entered")
         guard let tunnel, let options else {
-            throw NSError(domain: "ProxyTunnel", code: 10,
+            throw NSError(domain: "FuyaoTunnel", code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])
         }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
@@ -211,7 +246,11 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
             semaphore.signal()
         }
         semaphore.wait()
-        if let settingsError { throw settingsError }
+        if let settingsError {
+            TunnelStage.write(stage: "setTunnelNetworkSettings-failed", error: settingsError.localizedDescription)
+            throw settingsError
+        }
+        TunnelStage.write(stage: "tunnel-settings-applied")
 
         let tunFd = LibboxGetTunnelFileDescriptor()
         if tunFd >= 0 {
@@ -222,7 +261,8 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
             ret0_?.pointee = fd
             return
         }
-        throw NSError(domain: "ProxyTunnel", code: 11,
+        TunnelStage.write(stage: "no-tun-fd", error: "LibboxGetTunnelFileDescriptor 和 packetFlow 都拿不到 fd")
+        throw NSError(domain: "FuyaoTunnel", code: 11,
             userInfo: [NSLocalizedDescriptionKey: "拿不到 TUN 文件描述符"])
     }
 
@@ -271,6 +311,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
         var interfaces: [LibboxNetworkInterface] = []
+        var seen = Set<String>()
         if let path = nwMonitor?.currentPath, path.status != .unsatisfied {
             for iface in path.availableInterfaces where !iface.name.hasPrefix("utun") {
                 let item = LibboxNetworkInterface()
@@ -286,8 +327,36 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
                 }
                 item.metered = path.isExpensive
                 interfaces.append(item)
+                seen.insert(iface.name)
             }
         }
+        if interfaces.isEmpty {
+            // NWPathMonitor 还没回调时不能给内核空列表（auto_detect 会直接失败），
+            // 用 getifaddrs 枚举真实物理接口兜底。
+            var ifaddr: UnsafeMutablePointer<ifaddrs>?
+            if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+                defer { freeifaddrs(ifaddr) }
+                var ptr: UnsafeMutablePointer<ifaddrs>? = first
+                while let cur = ptr {
+                    let name = String(cString: cur.pointee.ifa_name)
+                    let flags = Int32(cur.pointee.ifa_flags)
+                    let family = cur.pointee.ifa_addr?.pointee.sa_family
+                    if !name.hasPrefix("utun"), name != "lo0", !seen.contains(name),
+                       flags & 0x1 != 0, family == UInt8(AF_INET) {
+                        let item = LibboxNetworkInterface()
+                        item.index = Int32(if_nametoindex(name))
+                        item.mtu = 1500
+                        item.name = name
+                        item.flags = 65
+                        item.type = name.hasPrefix("pdp_ip") ? 2 : 1
+                        interfaces.append(item)
+                        seen.insert(name)
+                    }
+                    ptr = cur.pointee.ifa_next
+                }
+            }
+        }
+        TunnelStage.write(stage: "getInterfaces", error: interfaces.map { $0.name }.joined(separator: ","))
         return NetworkInterfaceIterator(interfaces)
     }
 
@@ -316,7 +385,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     }
 
     private func notSupported(_ what: String) -> NSError {
-        NSError(domain: "ProxyTunnel", code: 20,
+        NSError(domain: "FuyaoTunnel", code: 20,
                 userInfo: [NSLocalizedDescriptionKey: "\(what) 不支持"])
     }
 
@@ -392,3 +461,5 @@ final class NetworkInterfaceIterator: NSObject, LibboxNetworkInterfaceIteratorPr
         return items[index]
     }
 }
+
+

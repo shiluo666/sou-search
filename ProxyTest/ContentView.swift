@@ -166,6 +166,7 @@ final class Store: ObservableObject {
     @Published var autoFastest: Bool = false
     @Published var sortByLatency: Bool = false
     @Published var refreshing: Bool = false
+    @Published var coreKind: CoreKind = CoreSelector.current
 
     private let d = UserDefaults.standard
 
@@ -226,6 +227,13 @@ final class Store: ObservableObject {
     func setAutoFastest(_ v: Bool) { autoFastest = v; d.set(v, forKey: "autoFastest") }
     func setSortByLatency(_ v: Bool) { sortByLatency = v; d.set(v, forKey: "sortByLatency") }
     func setManualMode(_ v: Bool) { manualMode = v; d.set(v, forKey: "manualMode") }
+    /// 内核选择持久化；不可用内核（mihomo 筹备中）不落盘、不切换
+    func setCoreKind(_ k: CoreKind) {
+        guard k.isAvailable else { return }
+        coreKind = k
+        CoreSelector.current = k
+        LogStore.shared.add("内核已选择：\(k.displayName)")
+    }
     func clearManualNodes() {
         nodes.removeAll { !$0.isFuyao }
         if selected == nil {
@@ -402,65 +410,14 @@ final class Store: ObservableObject {
     }
 
     static func decodeSubscriptionBody(_ body: String) -> String? {
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains("://") { return trimmed }
-        var b64 = trimmed
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-            .components(separatedBy: .whitespacesAndNewlines).joined()
-        while b64.count % 4 != 0 { b64 += "=" }
-        guard let data = Data(base64Encoded: b64),
-              let text = String(data: data, encoding: .utf8),
-              text.contains("://") else { return nil }
-        return text
+        SubscriptionParser.decodeBody(body)
     }
 
     static func parse(_ raw: String) -> NodeItem {
-        let schemes: [String: String] = [
-            "hysteria2": "Hysteria2", "hy2": "Hysteria2", "vless": "VLESS",
-            "trojan": "Trojan", "ss": "Shadowsocks", "vmess": "VMess",
-            "socks": "SOCKS5", "socks5": "SOCKS5", "tuic": "TUIC",
-        ]
-        let id = UUID().uuidString
-        guard let sep = raw.range(of: "://") else {
-            return NodeItem(id: id, name: "未识别链接", proto: "未知",
-                            address: String(raw.prefix(42)), host: "", port: 0,
-                            raw: raw, recognized: false)
-        }
-        let scheme = String(raw[..<sep.lowerBound]).lowercased()
-        guard let proto = schemes[scheme] else {
-            return NodeItem(id: id, name: "未识别链接", proto: "未知",
-                            address: String(raw.prefix(42)), host: "", port: 0,
-                            raw: raw, recognized: false)
-        }
-        var name = ""
-        if let hash = raw.firstIndex(of: "#") {
-            let frag = String(raw[raw.index(after: hash)...])
-            name = frag.removingPercentEncoding ?? frag
-        }
-        var host = ""
-        var port = 0
-        if let comps = URLComponents(string: raw), let h = comps.host, !h.isEmpty {
-            host = h
-            port = comps.port ?? 443
-        } else {
-            let body = String(raw[sep.upperBound...])
-            let main = body.split(separator: "#").first.map(String.init) ?? body
-            let afterAt = main.split(separator: "@").last.map(String.init) ?? main
-            let hostPort = afterAt.split(separator: "/").first.map(String.init) ?? afterAt
-            let hp = hostPort.split(separator: "?").first.map(String.init) ?? hostPort
-            if let colon = hp.lastIndex(of: ":") {
-                host = String(hp[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-                port = Int(hp[hp.index(after: colon)...]) ?? 443
-            } else {
-                host = hp
-                port = 443
-            }
-        }
-        if name.isEmpty { name = host.isEmpty ? proto + " 节点" : host }
-        let address = host.isEmpty ? String(raw.prefix(42)) : "\(host):\(port)"
-        return NodeItem(id: id, name: name, proto: proto, address: address,
-                        host: host, port: port, raw: raw, recognized: true)
+        let m = SubscriptionParser.parseNode(raw)
+        return NodeItem(id: UUID().uuidString, name: m.name, proto: m.proto,
+                        address: m.address, host: m.host, port: m.port,
+                        raw: raw, recognized: m.recognized)
     }
 
     // MARK: 测速（TCP 连接延迟；Hy2 是 UDP，同机同端口 TCP 延迟作线路参考）
@@ -622,8 +579,11 @@ final class VPNManager: ObservableObject {
     /// 隧道扩展标识符必须跟随主 App 当前 bundleId：全能签重签会改 bundleId
     /// （扩展随之变成 <新id>.tunnel），写死 com.shiluo.fuyaopro.tunnel 时
     /// 系统找不到 provider，扩展根本不启动，只报 code=12 内部错误。
+    static var appBundleID: String {
+        Bundle.main.bundleIdentifier ?? "com.shiluo.fuyaopro"
+    }
     static var providerBundleID: String {
-        (Bundle.main.bundleIdentifier ?? "com.shiluo.fuyaopro") + ".tunnel"
+        CoreSelector.current.providerBundleID(appBundleID: appBundleID)
     }
 
     static func ownManager(_ managers: [NETunnelProviderManager]?) -> NETunnelProviderManager? {
@@ -631,7 +591,7 @@ final class VPNManager: ObservableObject {
         // 旧版写死 id 的残留配置也接管过来，start 时会用动态 id 覆盖它。
         managers?.first {
             let pid = ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-            return pid == providerBundleID || pid == "com.shiluo.fuyaopro.tunnel"
+            return CoreKind.isOwnProviderBundleID(pid, appBundleID: appBundleID)
                 || (pid?.hasSuffix(".tunnel") == true && $0.localizedDescription == "扶摇Pro")
         }
     }
@@ -678,8 +638,11 @@ final class VPNManager: ObservableObject {
         let proceed: ([NETunnelProviderManager]?) -> Void = { [weak self] managers in
             DispatchQueue.main.async {
                 guard let self else { return }
+                let engine = CoreEngines.current
                 guard let node, !node.raw.isEmpty,
-                      let config = SingBoxConfig.makeConfig(rawLink: node.raw, mode: mode) else {
+                      let plan = engine.makeLaunchPlan(node: NodeModel(item: node),
+                                                       mode: RoutingMode(mode),
+                                                       appBundleID: VPNManager.appBundleID) else {
                     self.pendingStart = false
                     self.message = "先登录拉节点，或手动导入并选中一个支持的节点（Hy2/VLESS/Trojan/SS）"
                     LogStore.shared.add(self.message)
@@ -687,20 +650,21 @@ final class VPNManager: ObservableObject {
                 }
                 let m = VPNManager.ownManager(managers) ?? NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
-                proto.providerBundleIdentifier = VPNManager.providerBundleID
-                proto.serverAddress = node.address
-                proto.providerConfiguration = ["config": config, "nodeName": node.name]
+                proto.providerBundleIdentifier = plan.providerBundleID
+                proto.serverAddress = plan.serverAddress
+                proto.providerConfiguration = plan.providerConfiguration
                 m.protocolConfiguration = proto
                 m.localizedDescription = "扶摇Pro"
                 m.isEnabled = true
                 self.manager = m
-                LogStore.shared.add("App标识符 \(Bundle.main.bundleIdentifier ?? "?")，隧道标识符 \(VPNManager.providerBundleID)")
+                LogStore.shared.add("内核 \(plan.core.displayName)，App标识符 \(Bundle.main.bundleIdentifier ?? "?")，隧道标识符 \(plan.providerBundleID)")
                 // 诊断信标（只报 bundleId 到自家服务器，区分扩展没拉起/拉起后死）
                 if var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon") {
                     comps.queryItems = [URLQueryItem(name: "src", value: "app"),
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
-                                        URLQueryItem(name: "v", value: "1.1.2")]
+                                        URLQueryItem(name: "core", value: plan.core.rawValue),
+                                        URLQueryItem(name: "v", value: "1.2.0")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -1008,6 +972,7 @@ struct ContentView: View {
     @State private var showImport = false
     @State private var showLoginAgain = false
     @State private var showLogs = false
+    @State private var showCorePicker = false
     @State private var toast = ""
     @State private var qrDisplay: QRDisplayItem?
     @State private var updatingSub: String?
@@ -1052,6 +1017,10 @@ struct ContentView: View {
                 .padding(.horizontal, 14).padding(.top, 16)
             }
             .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showCorePicker) {
+            CorePickerView(store: store) { msg in showToast(msg) }
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showLoginAgain) {
             LoginView(store: store, onLoggedIn: { msg in
@@ -1660,6 +1629,7 @@ struct ContentView: View {
                 }
 
                 sectionTitle("连接")
+                settingRow("内核", "\(store.coreKind.displayName)（当前）· mihomo 筹备中") { showCorePicker = true }
                 settingRow("日志", "查隧道状态、复制 / 清空日志") { showLogs = true }
                 settingRow("VPN 状态", vpn.statusText) {
                     vpn.load()
@@ -1668,11 +1638,11 @@ struct ContentView: View {
                 settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
 
                 sectionTitle("关于")
-                settingRow("版本", "扶摇Pro 1.0 一期（sing-box 内核）") {
+                settingRow("版本", "扶摇Pro 1.2.0（多内核深度定制）") {
                     showToast("登录自动订阅 · 测速 · 规则/全局/直连")
                 }
-                settingRow("开源声明", "内核 sing-box（Libbox），保留原协议") {
-                    showToast("深度定制客户端，内核为开源 sing-box")
+                settingRow("开源声明", "基于开源内核深度定制，保留原许可证") {
+                    showToast("当前内核 sing-box（GPL-3.0），mihomo 筹备中")
                 }
                 if store.session != nil {
                     Button {
@@ -1877,6 +1847,87 @@ struct ImportView: View {
                 onImport(code)
                 dismiss()
             }
+        }
+    }
+}
+
+// MARK: - 内核选择（多内核第一阶段入口）
+
+struct CorePickerView: View {
+    @ObservedObject var store: Store
+    var onToast: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var showMihomoInfo = false
+
+    var body: some View {
+        ZStack {
+            FYBackground()
+            VStack(spacing: 8) {
+                HStack {
+                    Text("内核").font(.system(size: 17, weight: .bold)).foregroundColor(FY.text)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(FY.muted)
+                            .frame(width: 32, height: 32).fyCard(cornerRadius: 16)
+                    }
+                }
+                .padding(.bottom, 6)
+
+                ForEach(CoreKind.allCases, id: \.self) { kind in
+                    Button {
+                        if kind.isAvailable {
+                            store.setCoreKind(kind)
+                            onToast("当前内核：\(kind.displayName)")
+                            dismiss()
+                        } else {
+                            showMihomoInfo = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(kind.displayName)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(FY.text)
+                                    if !kind.isAvailable {
+                                        Text("筹备中")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(FY.warn)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(FY.panel2, in: Capsule())
+                                    }
+                                }
+                                Text(kind.detail)
+                                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            if store.coreKind == kind {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 18)).foregroundColor(FY.accent)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                            }
+                        }
+                        .padding(13).fyCard()
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("扶摇的节点解析、分流规则与调度是自研统一层，内核可插拔；当前 sing-box 负责连接，mihomo 接入后可在同一节点列表里切换，订阅不用重拉。")
+                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.top, 16)
+        }
+        .alert("mihomo 筹备中", isPresented: $showMihomoInfo) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("mihomo（Clash 生态内核）正在接入：需要单独编译内核并新增一个隧道扩展，真机内存压测通过后才会开放切换。现阶段请继续用 sing-box，节点和分流不受影响。")
         }
     }
 }

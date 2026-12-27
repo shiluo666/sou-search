@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.7"),
+            URLQueryItem(name: "v", value: "1.0.8"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -51,7 +51,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.7"),
+            URLQueryItem(name: "v", value: "1.0.8"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 3)
@@ -122,18 +122,36 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         if let applyError { throw applyError }
     }
 
-    private func libboxSetupOnly() throws {
+    /// Libbox 路径：必须够短（command.sock 全路径 <104，否则 bind invalid argument，
+    /// 2026-12-27 真机 117 字符失败），且容器根目录本身不可写（home/sb 报 513），
+    /// 故用 home/tmp（sock 约97）；失败再退 home/Library（sock 约101）。
+    private func makeLibboxPaths() throws -> (base: String, working: String, temp: String) {
         let fm = FileManager.default
         let home = NSHomeDirectory()
-        // 路径必须够短：command.sock 全路径超 iOS unix socket 上限 104 字符
-        // 会 bind: invalid argument（2026-12-27 真机实测 117 字符失败）。
-        let basePath = home + "/sb"
-        let workingPath = basePath + "/w"
-        let tempPath = basePath + "/t"
-        for dir in [basePath, workingPath, tempPath] {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var lastError: Error?
+        for base in [home + "/tmp", home + "/Library"] {
+            do {
+                let working = base + "/w"
+                let temp = base + "/t"
+                for dir in [base, working, temp] {
+                    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                }
+                TunnelStage.write(stage: "basePath=\(base) len=\(base.count) sockLen=\(base.count + 13)")
+                return (base, working, temp)
+            } catch {
+                lastError = error
+                TunnelStage.write(stage: "basePath-failed \(base)", error: error.localizedDescription)
+            }
         }
-        TunnelStage.write(stage: "basePath=\(basePath) len=\(basePath.count) sockLen=\(basePath.count + 13)")
+        throw lastError ?? NSError(domain: "FuyaoTunnel", code: 5,
+            userInfo: [NSLocalizedDescriptionKey: "Libbox 路径创建失败"])
+    }
+
+    private func libboxSetupOnly() throws {
+        let paths = try makeLibboxPaths()
+        let basePath = paths.base
+        let workingPath = paths.working
+        let tempPath = paths.temp
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath
@@ -161,17 +179,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     """
 
     private func startService(config: String) throws {
-        let fm = FileManager.default
-        let home = NSHomeDirectory()
-        // 路径必须够短：command.sock 全路径超 iOS unix socket 上限 104 字符
-        // 会 bind: invalid argument（2026-12-27 真机实测 117 字符失败）。
-        let basePath = home + "/sb"
-        let workingPath = basePath + "/w"
-        let tempPath = basePath + "/t"
-        for dir in [basePath, workingPath, tempPath] {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        }
-        TunnelStage.write(stage: "basePath=\(basePath) len=\(basePath.count) sockLen=\(basePath.count + 13)")
+        let paths = try makeLibboxPaths()
+        let basePath = paths.base
+        let workingPath = paths.working
+        let tempPath = paths.temp
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath

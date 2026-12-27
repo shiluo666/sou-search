@@ -1,0 +1,51 @@
+name: Build TunnelTest IPA
+
+on:
+  push:
+    branches: [tunnel-test]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project TunnelTest.xcodeproj -scheme TunnelTest -configuration Release -sdk iphoneos -derivedDataPath build-tunnel CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          ls -R build-tunnel/Build/Products/Release-iphoneos/TunnelTest.app/PlugIns
+      - name: Embed entitlements via ad-hoc signing
+        run: |
+          APP=build-tunnel/Build/Products/Release-iphoneos/TunnelTest.app
+          cp TunnelTest/TunnelTest.entitlements "$APP/TunnelTest.entitlements"
+          cp TunnelTunnel/TunnelTunnel.entitlements "$APP/PlugIns/TunnelTunnel.appex/TunnelTunnel.entitlements"
+          codesign --force --sign - --timestamp=none --entitlements TunnelTunnel/TunnelTunnel.entitlements "$APP/PlugIns/TunnelTunnel.appex"
+          codesign --force --sign - --timestamp=none --entitlements TunnelTest/TunnelTest.entitlements "$APP"
+          echo "=== app entitlements ==="
+          codesign -d --entitlements :- "$APP"
+          echo "=== appex entitlements ==="
+          codesign -d --entitlements :- "$APP/PlugIns/TunnelTunnel.appex"
+      - name: Package IPA
+        run: |
+          mkdir -p PayloadTunnel/Payload
+          cp -R build-tunnel/Build/Products/Release-iphoneos/TunnelTest.app PayloadTunnel/Payload/
+          cd PayloadTunnel && zip -r ../TunnelTest.ipa Payload && cd ..
+          ls -lh TunnelTest.ipa
+          unzip -l TunnelTest.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TunnelTest-ipa-${{ matrix.os }}
+          path: TunnelTest.ipa
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tunnel-test-v1
+          name: 隧道测试 v1.0 build1 (packet-tunnel 决定性测试)
+          files: TunnelTest.ipa

@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.1.1"),
+            URLQueryItem(name: "v", value: "1.1.2"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -54,7 +54,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.1.1"),
+            URLQueryItem(name: "v", value: "1.1.2"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 1)

@@ -29,6 +29,43 @@ extension View {
     }
 }
 
+// MARK: - Logo（频道头像版，取 App 图标图，登录页与首页头共用）
+
+struct FuyaoLogoView: View {
+    var size: CGFloat
+    var cornerRadius: CGFloat
+
+    var body: some View {
+        Group {
+            if let img = Self.appIconImage {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Text("扶")
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundColor(FY.bg)
+                    .frame(width: size, height: size)
+                    .background(FY.accent)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+
+    private static let appIconImage: UIImage? = {
+        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let name = files.last else { return nil }
+        for cand in [name + "@3x", name + "@2x", name] {
+            if let path = Bundle.main.path(forResource: cand, ofType: "png"),
+               let img = UIImage(contentsOfFile: path) {
+                return img
+            }
+        }
+        return UIImage(named: name)
+    }()
+}
+
 struct FYBackground: View {
     var body: some View {
         ZStack {
@@ -663,7 +700,7 @@ final class VPNManager: ObservableObject {
                     comps.queryItems = [URLQueryItem(name: "src", value: "app"),
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
-                                        URLQueryItem(name: "v", value: "1.1.1")]
+                                        URLQueryItem(name: "v", value: "1.1.2")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -800,11 +837,7 @@ struct LoginView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 12) {
                     VStack(spacing: 8) {
-                        Text("扶")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(FY.bg)
-                            .frame(width: 44, height: 44)
-                            .background(FY.accent, in: RoundedRectangle(cornerRadius: 13))
+                        FuyaoLogoView(size: 44, cornerRadius: 13)
                         Text("扶摇Pro").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
                         Text("登录扶摇账号，节点自动下发，不用复制订阅")
                             .font(.system(size: 12)).foregroundColor(FY.muted)
@@ -1084,10 +1117,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("扶")
-                .font(.system(size: 12, weight: .bold)).foregroundColor(FY.bg)
-                .frame(width: 28, height: 28)
-                .background(FY.accent, in: RoundedRectangle(cornerRadius: 8))
+            FuyaoLogoView(size: 28, cornerRadius: 8)
             VStack(alignment: .leading, spacing: 0) {
                 Text("扶摇Pro").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                 Text(store.session?.user.email ?? "手动模式（未登录）")

@@ -557,10 +557,18 @@ final class VPNManager: ObservableObject {
         }
     }
 
+    static func ownManager(_ managers: [NETunnelProviderManager]?) -> NETunnelProviderManager? {
+        // 只认自己的配置，绝不能拿 managers.first（可能是小火箭等其他 App 的 VPN）
+        managers?.first {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+                == "com.shiluo.fuyaopro.tunnel"
+        }
+    }
+
     func load() {
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
             DispatchQueue.main.async {
-                self?.manager = managers?.first
+                self?.manager = VPNManager.ownManager(managers)
                 self?.refresh()
             }
         }
@@ -601,7 +609,7 @@ final class VPNManager: ObservableObject {
                     LogStore.shared.add(self.message)
                     return
                 }
-                let m = managers?.first ?? NETunnelProviderManager()
+                let m = VPNManager.ownManager(managers) ?? NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = "com.shiluo.fuyaopro.tunnel"
                 proto.serverAddress = node.address
@@ -622,6 +630,7 @@ final class VPNManager: ObservableObject {
                             DispatchQueue.main.async {
                                 do {
                                     try m.connection.startVPNTunnel()
+                                    self?.pollTunnelStage()
                                     self?.message = "正在连接「\(node.name)」"
                                     LogStore.shared.add("连接「\(node.name)」（\(mode) 模式）")
                                 } catch {
@@ -634,6 +643,26 @@ final class VPNManager: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    private var pollCount = 0
+    func pollTunnelStage() {
+        pollCount = 0
+        pollOnce()
+    }
+    private func pollOnce() {
+        guard pollCount < 15, status == .connecting || status == .reasserting || pollCount == 0 else { return }
+        pollCount += 1
+        fetchTunnelMessage { [weak self] text in
+            guard let self else { return }
+            if text.contains("error=") {
+                self.message = "隧道错误：\(text)"
+                LogStore.shared.add(self.message)
+                return
+            }
+            LogStore.shared.add("隧道状态 \(text)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.pollOnce() }
         }
     }
 

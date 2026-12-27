@@ -7,16 +7,20 @@ enum SingBoxConfig {
     static func makeConfig(rawLink: String, mode: String) -> String? {
         guard let outbound = outbound(from: rawLink) else { return nil }
         var route: [String: Any] = [
-            "auto_detect_interface": false,
-            "default_domain_resolver": "dns-remote",
+            "auto_detect_interface": true,
+            "default_domain_resolver": "dns-bootstrap",
         ]
         switch mode {
         case "direct":
+            route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "direct"
         case "global":
+            route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "proxy"
         default: // rule：国内域名/IP 直连，其余走节点（不塞大规则集，用内置 geoip/geosite 需远程规则集，这里用简单规则）
             route["rules"] = [
+                ["action": "sniff"],
+                ["protocol": "dns", "action": "hijack-dns"],
                 ["ip_is_private": true, "outbound": "direct"],
                 ["domain_suffix": [".cn"], "outbound": "direct"],
             ]
@@ -26,7 +30,8 @@ enum SingBoxConfig {
             "log": ["level": "info", "timestamp": true],
             "dns": [
                 "servers": [
-                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "direct"],
+                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
+                    ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5", "detour": "direct"],
                     ["type": "local", "tag": "dns-local"],
                 ],
                 "final": "dns-remote",
@@ -34,7 +39,7 @@ enum SingBoxConfig {
             ],
             "inbounds": [[
                 "type": "tun", "tag": "tun-in",
-                "address": ["172.19.0.1/30"],
+                "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
                 "mtu": 1280,
                 "auto_route": true,
                 "stack": "gvisor",

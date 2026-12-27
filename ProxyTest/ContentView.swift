@@ -5,7 +5,7 @@ import UIKit
 
 // 扶摇 Pro 合一版一期（iOS）：登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
-// 视觉：液态玻璃版（v1.3.2，整体缩小一档）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
+// 视觉：液态玻璃版（v1.3.3，底部导航可拖动液态透镜）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
 
 // MARK: - 主题（深墨绿，紧凑协调）
 
@@ -43,17 +43,19 @@ struct FYGlass: ViewModifier {
     private func strongGlass(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26.0, *) {
+            // interactive：触摸时玻璃有液态形变/高光跟随（底部导航、连接球、toast）。
+            // 背景只留极淡一层，让 glassEffect 能折射到后面的光晕背景，
+            // 之前 0.13 的实色渐变垫在玻璃下把折射压没了，看着不像液态。
             content
                 .background(
-                    LinearGradient(colors: [Color.white.opacity(0.13),
-                                            Color.white.opacity(0.03),
-                                            Color.white.opacity(0.07)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    LinearGradient(colors: [Color.white.opacity(0.05),
+                                            Color.white.opacity(0.01)],
+                                   startPoint: .top, endPoint: .bottom),
                     in: shape)
-                .glassEffect(.regular, in: shape)
+                .glassEffect(.regular.interactive(), in: shape)
                 .overlay(shape.stroke(
-                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10),
-                                            Color.white.opacity(0.22)],
+                    LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.12),
+                                            Color.white.opacity(0.28)],
                                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
                 .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
         } else {
@@ -71,14 +73,24 @@ struct FYGlass: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background(
-                LinearGradient(colors: [Color.white.opacity(0.10),
-                                        Color.white.opacity(0.04),
-                                        Color.white.opacity(0.07)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                ZStack {
+                    // 透光底：上亮下透，让后面的光晕色透进来
+                    LinearGradient(colors: [Color.white.opacity(0.13),
+                                            Color.white.opacity(0.04),
+                                            Color.white.opacity(0.08)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    // 顶部镜面高光带（静态，模拟玻璃上沿反光）
+                    LinearGradient(colors: [Color.white.opacity(0.20), Color.white.opacity(0.0)],
+                                   startPoint: .top, endPoint: .center)
+                    // 斜向流光（静态斜切亮带，模拟折射光泽）
+                    LinearGradient(colors: [Color.clear, Color.white.opacity(0.07), Color.clear],
+                                   startPoint: UnitPoint(x: 0.1, y: 0),
+                                   endPoint: UnitPoint(x: 0.75, y: 1))
+                },
                 in: shape)
             .overlay(shape.stroke(
-                LinearGradient(colors: [Color.white.opacity(0.38), Color.white.opacity(0.10),
-                                        Color.white.opacity(0.18)],
+                LinearGradient(colors: [Color.white.opacity(0.50), Color.white.opacity(0.12),
+                                        Color.white.opacity(0.24)],
                                startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
     }
@@ -163,6 +175,7 @@ struct FYBackground: View {
         // 每帧重绘整屏，是卡顿主因之一。
         .drawingGroup()
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
     private func glow(_ color: Color, _ size: CGFloat, _ x: CGFloat, _ y: CGFloat, _ opacity: Double) -> some View {
         Circle()
@@ -783,7 +796,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.3")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -1101,6 +1114,7 @@ struct ContentView: View {
     @State private var newSub = ""
     @State private var didLaunchRefresh = false
     @State private var pulse = false
+    @State private var tabDragX: CGFloat? = nil   // 底部导航拖动时手指 x（液态透镜跟随）
 
     var body: some View {
         Group {
@@ -1188,20 +1202,22 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 6)
-            VStack {
-                Spacer()
-                tabBar.padding(.horizontal, 28).padding(.bottom, 10)
-            }
+        }
+        // 底部导航用 overlay(alignment:.bottom) 只占底部一条，
+        // 不再用全屏 VStack{Spacer} 覆盖层——那层会拦截下方内容的滚动手势，
+        // 表现为页面下半部分划不动。
+        .overlay(alignment: .bottom) {
+            tabBar.padding(.horizontal, 28).padding(.bottom, 10)
+        }
+        .overlay(alignment: .bottom) {
             if !toast.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(toast).font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 19).padding(.vertical, 12)
-                        .fyGlassStrong(cornerRadius: 24)
-                        .foregroundColor(FY.text)
-                        .padding(.bottom, 86)
-                }
-                .transition(.opacity)
+                Text(toast).font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 19).padding(.vertical, 12)
+                    .fyGlassStrong(cornerRadius: 24)
+                    .foregroundColor(FY.text)
+                    .padding(.bottom, 86)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -2061,13 +2077,13 @@ struct ContentView: View {
                         }
                     }
                 }
-                Spacer(minLength: 84)
+                Color.clear.frame(height: 92)
             }
         }
     }
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.3"
     }
 
     /// 上次账号刷新时间（session 落盘时刻），无记录不显示
@@ -2208,35 +2224,91 @@ struct ContentView: View {
 
     // MARK: 底部导航
 
+    /// 底部液态玻璃导航：可点按，也可按住横向拖动——透镜跟随手指滑动，
+    /// 松手吸附到最近页签（iOS 26 原生液态玻璃 tab bar 的手感）。
+    /// 之前只有 Button 点按、透镜是静态渐变，所以「划不动、不是液态」。
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(FYTab.allCases, id: \.self) { t in
-                Button { tab = t } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: t.icon).font(.system(size: 18))
-                        Text(t.rawValue).font(.system(size: 11, weight: .semibold))
+        GeometryReader { geo in
+            let barW = geo.size.width
+            let itemW = (barW - 10) / CGFloat(FYTab.allCases.count)
+            let selIdx = CGFloat(FYTab.allCases.firstIndex(of: tab) ?? 0)
+            // 透镜 x：拖动时跟手指（钳制在栏内），否则停在选中项
+            let lensX: CGFloat = {
+                if let dx = tabDragX {
+                    return min(max(dx - itemW / 2, 5), barW - 5 - itemW)
+                }
+                return 5 + selIdx * itemW
+            }()
+            ZStack(alignment: .topLeading) {
+                // 液态透镜（真 glassEffect，拖动时形变跟随）
+                tabLens
+                    .frame(width: itemW, height: 46)
+                    .offset(x: lensX, y: 5)
+                HStack(spacing: 0) {
+                    ForEach(FYTab.allCases, id: \.self) { t in
+                        Button { tab = t } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: t.icon).font(.system(size: 18))
+                                Text(t.rawValue).font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(tab == t ? .white : FY.muted)
+                            .frame(width: itemW, height: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .foregroundColor(tab == t ? .white : FY.muted)
-                    .frame(maxWidth: .infinity).padding(.vertical, 7)
-                    .background {
-                        if tab == t {
-                            Capsule()
-                                .fill(LinearGradient(colors: [Color.white.opacity(0.34),
-                                                              Color.white.opacity(0.14),
-                                                              FY.accent.opacity(0.20)],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.40), lineWidth: 1))
-                                .shadow(color: .black.opacity(0.30), radius: 10, y: 5)
+                }
+                .padding(5)
+            }
+            .frame(width: barW, height: 56)
+            .fyGlassStrong(cornerRadius: 28)
+            .contentShape(RoundedRectangle(cornerRadius: 28))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .local)
+                    .onChanged { v in
+                        tabDragX = v.location.x
+                        let idx = Int((v.location.x - 5) / itemW)
+                        let clamped = min(max(idx, 0), FYTab.allCases.count - 1)
+                        let target = FYTab.allCases[clamped]
+                        if tab != target {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                                tab = target
+                            }
                         }
                     }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
+                    .onEnded { v in
+                        let idx = Int((v.location.x - 5) / itemW)
+                        let clamped = min(max(idx, 0), FYTab.allCases.count - 1)
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                            tab = FYTab.allCases[clamped]
+                            tabDragX = nil
+                        }
+                    }
+            )
+            .animation(.spring(response: 0.42, dampingFraction: 0.78), value: tab)
         }
-        .padding(5)
-        .fyGlassStrong(cornerRadius: 30)
-        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: tab)
+        .frame(height: 56)
+    }
+
+    @ViewBuilder
+    private var tabLens: some View {
+        if #available(iOS 26.0, *) {
+            Capsule()
+                .fill(Color.white.opacity(0.04))
+                .glassEffect(.regular.tint(FY.accent.opacity(0.22)).interactive(), in: Capsule())
+                .overlay(Capsule().stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.15)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 9, y: 4)
+        } else {
+            Capsule()
+                .fill(LinearGradient(colors: [Color.white.opacity(0.36),
+                                              Color.white.opacity(0.15),
+                                              FY.accent.opacity(0.22)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                .shadow(color: .black.opacity(0.30), radius: 10, y: 5)
+        }
     }
 }
 

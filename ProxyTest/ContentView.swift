@@ -31,33 +31,44 @@ struct FYGlass: ViewModifier {
     var strong: Bool = false
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(iOS 26.0, *) {
+        if strong {
+            // 真 Liquid Glass 只给底部导航/连接球/toast 等少数悬浮元素：
+            // 全屏每张卡都 glassEffect + 大阴影是真机卡顿元凶（2026-12-28）。
+            if #available(iOS 26.0, *) {
+                content
+                    .background(
+                        LinearGradient(colors: [Color.white.opacity(0.13),
+                                                Color.white.opacity(0.03),
+                                                Color.white.opacity(0.07)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: shape)
+                    .glassEffect(.regular, in: shape)
+                    .overlay(shape.stroke(
+                        LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10),
+                                                Color.white.opacity(0.22)],
+                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: shape)
+                    .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+            }
+        } else {
+            // 普通卡片：静态渐变 + 高光描边模拟玻璃，无实时模糊、无大阴影，
+            // 滚动时零离屏渲染，观感保留、流畅优先。
             content
                 .background(
-                    LinearGradient(colors: [Color.white.opacity(strong ? 0.13 : 0.09),
-                                            Color.white.opacity(0.03),
+                    LinearGradient(colors: [Color.white.opacity(0.10),
+                                            Color.white.opacity(0.04),
                                             Color.white.opacity(0.07)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: shape)
-                .glassEffect(.regular, in: shape)
                 .overlay(shape.stroke(
-                    LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.10),
-                                            Color.white.opacity(0.22)],
+                    LinearGradient(colors: [Color.white.opacity(0.38), Color.white.opacity(0.10),
+                                            Color.white.opacity(0.18)],
                                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                .shadow(color: .black.opacity(0.30), radius: 18, y: 10)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .background(
-                    LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.04),
-                                            Color.white.opacity(0.09)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: shape)
-                .overlay(shape.stroke(
-                    LinearGradient(colors: [Color.white.opacity(0.42), Color.white.opacity(0.10),
-                                            Color.white.opacity(0.20)],
-                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                .shadow(color: .black.opacity(0.30), radius: 18, y: 10)
+                .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
         }
     }
 }
@@ -101,7 +112,8 @@ struct FuyaoLogoView: View {
         for cand in [name + "@3x", name + "@2x", name] {
             if let path = Bundle.main.path(forResource: cand, ofType: "png"),
                let img = UIImage(contentsOfFile: path) {
-                return img
+                // 降采样到显示尺寸，避免大图每帧缩放
+                return img.preparingThumbnail(of: CGSize(width: 144, height: 144)) ?? img
             }
         }
         return UIImage(named: name)
@@ -109,7 +121,6 @@ struct FuyaoLogoView: View {
 }
 
 struct FYBackground: View {
-    @State private var drift = false
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.039, green: 0.165, blue: 0.118),
@@ -117,10 +128,10 @@ struct FYBackground: View {
                                     Color(red: 0.012, green: 0.063, blue: 0.043),
                                     Color(red: 0.008, green: 0.043, blue: 0.031)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            glow(Color(red: 0.180, green: 0.902, blue: 0.659), 460, -190, -170, 0.50)
-            glow(Color(red: 0.220, green: 0.741, blue: 0.973), 420, 200, 30, 0.38)
-            glow(Color(red: 1.0, green: 0.745, blue: 0.353), 380, -180, 380, 0.30)
-            glow(Color(red: 0.545, green: 0.361, blue: 0.965), 360, 190, 430, 0.26)
+            glow(Color(red: 0.180, green: 0.902, blue: 0.659), 420, -180, -160, 0.44)
+            glow(Color(red: 0.220, green: 0.741, blue: 0.973), 380, 190, 30, 0.32)
+            glow(Color(red: 1.0, green: 0.745, blue: 0.353), 340, -170, 370, 0.24)
+            glow(Color(red: 0.545, green: 0.361, blue: 0.965), 320, 180, 420, 0.20)
             // 风的曲线（扶摇意象），玻璃折射时能透出来
             GeometryReader { geo in
                 Path { path in
@@ -137,15 +148,17 @@ struct FYBackground: View {
                 .stroke(Color.white.opacity(0.07), lineWidth: 1.4)
             }
         }
+        // 静态背景一次光栅化：此前光晕 16 秒常驻漂移动画 + 玻璃折射
+        // 每帧重绘整屏，是卡顿主因之一。
+        .drawingGroup()
         .ignoresSafeArea()
-        .onAppear { withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { drift = true } }
     }
     private func glow(_ color: Color, _ size: CGFloat, _ x: CGFloat, _ y: CGFloat, _ opacity: Double) -> some View {
         Circle()
             .fill(RadialGradient(colors: [color.opacity(opacity), color.opacity(opacity * 0.3), .clear],
                                  center: .center, startRadius: 0, endRadius: size / 2))
             .frame(width: size, height: size)
-            .offset(x: x + (drift ? 22 : -14), y: y + (drift ? 16 : -10))
+            .offset(x: x, y: y)
     }
 }
 
@@ -179,8 +192,11 @@ final class LogStore: ObservableObject {
         DispatchQueue.main.async {
             self.entries.insert(LogEntry(time: Date(), text: text), at: 0)
             if self.entries.count > 200 { self.entries = Array(self.entries.prefix(200)) }
-            if let data = try? JSONEncoder().encode(self.entries) {
-                self.d.set(data, forKey: self.key)
+            let snapshot = self.entries
+            DispatchQueue.global(qos: .utility).async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    UserDefaults.standard.set(data, forKey: "logs.v1")
+                }
             }
         }
     }
@@ -489,7 +505,7 @@ final class Store: ObservableObject {
 
     // MARK: 测速（TCP 连接延迟；Hy2 是 UDP，同机同端口 TCP 延迟作线路参考）
 
-    func testOne(_ node: NodeItem) async {
+    func testOne(_ node: NodeItem, log: Bool = true) async {
         guard node.recognized, !node.host.isEmpty, node.port > 0 else { return }
         await MainActor.run { testingIDs.insert(node.id) }
         let ms = await Store.tcpLatency(host: node.host, port: node.port)
@@ -503,7 +519,7 @@ final class Store: ObservableObject {
                 timedOutIDs.insert(node.id)
             }
         }
-        LogStore.shared.add("测速「\(node.name)」：\(ms.map { "\($0) ms" } ?? "超时")")
+        if log { LogStore.shared.add("测速「\(node.name)」：\(ms.map { "\($0) ms" } ?? "超时")") }
     }
 
     /// 批量测速，返回最快节点（自动选最快开启时已选中它）
@@ -517,7 +533,7 @@ final class Store: ObservableObject {
             let chunk = Array(targets[index..<min(index + 6, targets.count)])
             await withTaskGroup(of: Void.self) { group in
                 for node in chunk {
-                    group.addTask { await self.testOne(node) }
+                    group.addTask { await self.testOne(node, log: false) }
                 }
             }
             index += chunk.count
@@ -1224,7 +1240,7 @@ struct ContentView: View {
 
     private var homePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 11) {
+            LazyVStack(spacing: 11) {
                 if store.sessionExpired {
                     banner("登录已失效，流量/到期是缓存数据", actionTitle: "重新登录") {
                         showLoginAgain = true
@@ -1429,12 +1445,13 @@ struct ContentView: View {
                         .frame(width: 114, height: 114)
                         .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
                         .overlay(
-                            Ellipse().fill(Color.white.opacity(vpn.isOn ? 0.42 : 0.26))
-                                .frame(width: 74, height: 40)
-                                .blur(radius: 14)
+                            Ellipse().fill(RadialGradient(
+                                    colors: [Color.white.opacity(vpn.isOn ? 0.40 : 0.24), .clear],
+                                    center: .center, startRadius: 0, endRadius: 46))
+                                .frame(width: 84, height: 48)
                                 .offset(y: -30))
                         .shadow(color: vpn.isOn ? FY.accentDeep.opacity(0.55) : .black.opacity(0.4),
-                                radius: 26, y: 16)
+                                radius: 14, y: 8)
                     Image(systemName: "power")
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(.white.opacity(vpn.isOn ? 1 : 0.85))
@@ -1668,7 +1685,7 @@ struct ContentView: View {
 
     private var nodesPage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 11) {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("节点").font(.system(size: 26, weight: .bold)).foregroundColor(FY.text)
@@ -1946,7 +1963,7 @@ struct ContentView: View {
 
     private var mePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 11) {
                 Text("我的").font(.system(size: 27, weight: .bold)).foregroundColor(FY.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)

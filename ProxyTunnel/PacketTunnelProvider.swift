@@ -24,6 +24,27 @@ enum TunnelStage {
     }
 }
 
+
+/// 诊断信标：只报 stage 和 bundleId 到自家 status 服务器（不含节点/账号/配置），
+/// 用来区分“扩展进程根本没被系统拉起（签名 profile 不含 NE）”和“拉起后死掉”。
+/// 服务器 nginx access log 里 grep fuyao-beacon 即可；确认连通后可删。
+enum TunnelBeacon {
+    static func send(_ stage: String) {
+        let bundle = Bundle.main.bundleIdentifier ?? "?"
+        var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
+        comps.queryItems = [
+            URLQueryItem(name: "src", value: "tunnel"),
+            URLQueryItem(name: "stage", value: stage),
+            URLQueryItem(name: "b", value: bundle),
+            URLQueryItem(name: "v", value: "1.0.5"),
+        ]
+        guard let url = comps.url else { return }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+}
+
 class PacketTunnelProvider: NEPacketTunnelProvider {
     private var commandServer: LibboxCommandServer?
     private var platformInterface: PlatformInterfaceImpl?
@@ -33,6 +54,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         TunnelStage.write(stage: "startTunnel-entered bundle=\(Bundle.main.bundleIdentifier ?? "?")")
+        TunnelBeacon.send("startTunnel")
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
@@ -49,10 +71,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 try self.startService(config: config)
                 self.stage = "started"
                 TunnelStage.write(stage: "started")
+                TunnelBeacon.send("started")
                 completionHandler(nil)
             } catch {
                 self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                 TunnelStage.write(stage: "failed", error: self.lastError)
+                TunnelBeacon.send("failed")
                 NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
                 self.stopService()
                 completionHandler(NSError(domain: "FuyaoTunnel", code: (error as NSError).code,
@@ -74,10 +98,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath
         setupOptions.tempPath = tempPath
-        setupOptions.logMaxLines = 3000
+        setupOptions.logMaxLines = 300
         setupOptions.debug = false
         setupOptions.oomKillerEnabled = true
         setupOptions.oomKillerDisabled = false
+        setupOptions.oomMemoryLimit = 40 * 1024 * 1024
         TunnelStage.write(stage: "libbox-setup")
         var setupError: NSError?
         guard LibboxSetup(setupOptions, &setupError) else {
@@ -174,6 +199,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         TunnelStage.write(stage: "openTun-entered")
+        TunnelBeacon.send("openTun")
         guard let tunnel, let options else {
             throw NSError(domain: "FuyaoTunnel", code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])

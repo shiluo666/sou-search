@@ -27,7 +27,7 @@ enum SingBoxConfig {
             route["final"] = "proxy"
         }
         let config: [String: Any] = [
-            "log": ["level": "info", "timestamp": true],
+            "log": ["level": "warn", "timestamp": true],
             "dns": [
                 "servers": [
                     ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
@@ -42,14 +42,14 @@ enum SingBoxConfig {
                 "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
                 "mtu": 1280,
                 "auto_route": true,
-                "stack": "gvisor",
+                "stack": "mixed",
             ]],
             "outbounds": [
                 outbound,
                 ["type": "direct", "tag": "direct"],
             ],
             "route": route,
-            "experimental": ["cache_file": ["enabled": true]],
+            "experimental": ["cache_file": ["enabled": false]],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: config),
               let s = String(data: data, encoding: .utf8) else { return nil }

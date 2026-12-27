@@ -648,6 +648,18 @@ final class VPNManager: ObservableObject {
                 m.isEnabled = true
                 self.manager = m
                 LogStore.shared.add("App标识符 \(Bundle.main.bundleIdentifier ?? "?")，隧道标识符 \(VPNManager.providerBundleID)")
+                // 诊断信标（只报 bundleId 到自家服务器，区分扩展没拉起/拉起后死）
+                if var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon") {
+                    comps.queryItems = [URLQueryItem(name: "src", value: "app"),
+                                        URLQueryItem(name: "stage", value: "start"),
+                                        URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
+                                        URLQueryItem(name: "v", value: "1.0.5")]
+                    if let url = comps.url {
+                        var req = URLRequest(url: url, timeoutInterval: 5)
+                        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+                    }
+                }
                 m.saveToPreferences { [weak self] saveError in
                     DispatchQueue.main.async {
                         guard let self else { return }

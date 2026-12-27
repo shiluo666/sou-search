@@ -521,11 +521,14 @@ final class Store: ObservableObject {
 final class VPNManager: ObservableObject {
     @Published var status: NEVPNStatus = .invalid
     @Published var message: String = ""
+    /// 点连接后立即置位，界面马上显示「连接中」，不等保存/启动回调
+    @Published var pendingStart = false
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
 
-    var isOn: Bool { status == .connected || status == .connecting || status == .reasserting }
+    var isOn: Bool { pendingStart || status == .connected || status == .connecting || status == .reasserting }
     var statusText: String {
+        if pendingStart && status != .connected { return "连接中…" }
         switch status {
         case .invalid: return "无配置"
         case .disconnected: return "未连接"
@@ -551,7 +554,9 @@ final class VPNManager: ObservableObject {
         if old != status {
             LogStore.shared.add("VPN状态 \(old.rawValue)→\(status.rawValue)（\(statusText)）")
         }
+        if status == .connected { pendingStart = false }
         if (old == .connecting || old == .reasserting) && status == .disconnected {
+            pendingStart = false
             message = "连接失败，正在读取隧道错误…"
             // 读系统记录的断开错误：扩展失败时把 stage 写进 NSError 回传，
             // 进程已退出时这是唯一真实原因（不依赖 App Group）。
@@ -608,6 +613,7 @@ final class VPNManager: ObservableObject {
     }
 
     func stop() {
+        pendingStart = false
         manager?.connection.stopVPNTunnel()
         message = "已断开"
         LogStore.shared.add("已断开连接")
@@ -624,16 +630,20 @@ final class VPNManager: ObservableObject {
     }
 
     func start(node: NodeItem?, mode: String) {
-        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+        // 立即进入连接中状态，不等 loadAll/save/load 三段回调才动界面
+        pendingStart = true
+        if let node { message = "正在连接「\(node.name)」" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            guard let self, self.pendingStart, self.status != .connected,
+                  self.status != .connecting, self.status != .reasserting else { return }
+            self.pendingStart = false
+        }
+        let proceed: ([NETunnelProviderManager]?) -> Void = { [weak self] managers in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let error {
-                    self.message = "读取配置失败：\(error.localizedDescription)"
-                    LogStore.shared.add(self.message)
-                    return
-                }
                 guard let node, !node.raw.isEmpty,
                       let config = SingBoxConfig.makeConfig(rawLink: node.raw, mode: mode) else {
+                    self.pendingStart = false
                     self.message = "先登录拉节点，或手动导入并选中一个支持的节点（Hy2/VLESS/Trojan/SS）"
                     LogStore.shared.add(self.message)
                     return
@@ -653,7 +663,7 @@ final class VPNManager: ObservableObject {
                     comps.queryItems = [URLQueryItem(name: "src", value: "app"),
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
-                                        URLQueryItem(name: "v", value: "1.1.0")]
+                                        URLQueryItem(name: "v", value: "1.1.1")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -664,6 +674,7 @@ final class VPNManager: ObservableObject {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         if let saveError {
+                            self.pendingStart = false
                             self.message = "保存失败：\((saveError as NSError).domain) code=\((saveError as NSError).code) \(saveError.localizedDescription)"
                             LogStore.shared.add(self.message)
                             return
@@ -676,6 +687,7 @@ final class VPNManager: ObservableObject {
                                     self?.message = "正在连接「\(node.name)」"
                                     LogStore.shared.add("连接「\(node.name)」（\(mode) 模式）")
                                 } catch {
+                                    self?.pendingStart = false
                                     self?.message = "启动失败：\((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                                     LogStore.shared.add(self?.message ?? "连接失败")
                                 }
@@ -683,6 +695,21 @@ final class VPNManager: ObservableObject {
                             }
                         }
                     }
+                }
+            }
+        }
+        if let cached = manager {
+            proceed([cached])
+        } else {
+            NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        self?.pendingStart = false
+                        self?.message = "读取配置失败：\(error.localizedDescription)"
+                        LogStore.shared.add(self?.message ?? "读取配置失败")
+                        return
+                    }
+                    proceed(managers)
                 }
             }
         }
@@ -929,12 +956,11 @@ struct LoginView: View {
 // MARK: - 主界面
 
 enum FYTab: String, CaseIterable {
-    case home = "首页", nodes = "节点", logs = "日志", me = "我的"
+    case home = "首页", nodes = "节点", me = "我的"
     var icon: String {
         switch self {
         case .home: return "house"
         case .nodes: return "square.grid.2x2"
-        case .logs: return "list.bullet.rectangle"
         case .me: return "person.crop.circle"
         }
     }
@@ -948,6 +974,7 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showImport = false
     @State private var showLoginAgain = false
+    @State private var showLogs = false
     @State private var toast = ""
     @State private var qrDisplay: QRDisplayItem?
     @State private var updatingSub: String?
@@ -973,6 +1000,26 @@ struct ContentView: View {
             ImportView { text in showToast(store.importText(text)) }
         }
         .sheet(item: $qrDisplay) { item in QRDisplayView(item: item) }
+        .sheet(isPresented: $showLogs) {
+            ZStack {
+                FYBackground()
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("日志").font(.system(size: 17, weight: .bold)).foregroundColor(FY.text)
+                        Spacer()
+                        Button { showLogs = false } label: {
+                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(FY.muted)
+                                .frame(width: 32, height: 32).fyCard(cornerRadius: 16)
+                        }
+                    }
+                    .padding(.bottom, 10)
+                    logsPage
+                }
+                .padding(.horizontal, 14).padding(.top, 16)
+            }
+            .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $showLoginAgain) {
             LoginView(store: store, onLoggedIn: { msg in
                 showLoginAgain = false
@@ -1009,7 +1056,6 @@ struct ContentView: View {
                     switch tab {
                     case .home: homePage
                     case .nodes: nodesPage
-                    case .logs: logsPage
                     case .me: mePage
                     }
                 }
@@ -1584,6 +1630,7 @@ struct ContentView: View {
                 }
 
                 sectionTitle("连接")
+                settingRow("日志", "查隧道状态、复制 / 清空日志") { showLogs = true }
                 settingRow("VPN 状态", vpn.statusText) {
                     vpn.load()
                     showToast("状态已刷新：\(vpn.statusText)")

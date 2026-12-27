@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.1.0"),
+            URLQueryItem(name: "v", value: "1.1.1"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -44,8 +44,9 @@ enum TunnelBeacon {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    /// 等信标发完（或 3 秒超时）再继续：异步发会在进程退出时丢信标，
-    /// 2026-12-27 诊断证实原包就是这样看起来像扩展没被拉起。
+    /// 只给 failed 用：短等 0.5 秒确保进程退出前大概率发出。
+    /// startTunnel/started/openTun 一律异步 send 不阻塞——2026-12-27 真机
+    /// 已连通后用户反馈点连接卡一下，三处串行等 HTTP 往返就是卡顿源。
     static func sendAndWait(_ stage: String) {
         let bundle = Bundle.main.bundleIdentifier ?? "?"
         var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
@@ -53,14 +54,14 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.1.0"),
+            URLQueryItem(name: "v", value: "1.1.1"),
         ]
         guard let url = comps.url else { return }
-        var req = URLRequest(url: url, timeoutInterval: 3)
+        var req = URLRequest(url: url, timeoutInterval: 1)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let sem = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
-        _ = sem.wait(timeout: .now() + 3)
+        _ = sem.wait(timeout: .now() + 0.5)
     }
 }
 
@@ -73,7 +74,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         TunnelStage.write(stage: "startTunnel-entered bundle=\(Bundle.main.bundleIdentifier ?? "?")")
-        TunnelBeacon.sendAndWait("startTunnel")
+        TunnelBeacon.send("startTunnel")
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
@@ -90,7 +91,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 try self.startService(config: config)
                 self.stage = "started"
                 TunnelStage.write(stage: "started")
-                TunnelBeacon.sendAndWait("started")
+                TunnelBeacon.send("started")
                 completionHandler(nil)
             } catch {
                 self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
@@ -239,7 +240,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         TunnelStage.write(stage: "openTun-entered")
-        TunnelBeacon.sendAndWait("openTun")
+        TunnelBeacon.send("openTun")
         guard let tunnel, let options else {
             throw NSError(domain: "FuyaoTunnel", code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])

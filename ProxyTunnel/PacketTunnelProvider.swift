@@ -33,15 +33,32 @@ enum TunnelBeacon {
         let bundle = Bundle.main.bundleIdentifier ?? "?"
         var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
         comps.queryItems = [
-            URLQueryItem(name: "src", value: "tunnel"),
+            URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.5"),
+            URLQueryItem(name: "v", value: "1.0.6"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+    /// 发信标并等完成（最多3秒），保证进程死前信标已出去
+    static func sendAndWait(_ stage: String) {
+        let bundle = Bundle.main.bundleIdentifier ?? "?"
+        var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
+        comps.queryItems = [
+            URLQueryItem(name: "src", value: "fuyao-diag"),
+            URLQueryItem(name: "stage", value: stage),
+            URLQueryItem(name: "b", value: bundle),
+            URLQueryItem(name: "v", value: "1.0.6"),
+        ]
+        guard let url = comps.url else { return }
+        var req = URLRequest(url: url, timeoutInterval: 3)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 3)
     }
 }
 
@@ -53,37 +70,92 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
-        TunnelStage.write(stage: "startTunnel-entered bundle=\(Bundle.main.bundleIdentifier ?? "?")")
-        TunnelBeacon.send("startTunnel")
         let proto = protocolConfiguration as? NETunnelProviderProtocol
-        let config = proto?.providerConfiguration?["config"] as? String
-        guard let config, !config.isEmpty else {
-            TunnelStage.write(stage: "no-config", error: "providerConfiguration 里没有 config")
-            completionHandler(NSError(domain: "FuyaoTunnel", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "没有收到节点配置，请先在 App 里登录拉节点或手动导入并选中节点"]))
-            return
-        }
+        let diagStage = (proto?.providerConfiguration?["stage"] as? NSNumber)?.intValue ?? 0
+        TunnelStage.write(stage: "diag\(diagStage)-startTunnel bundle=\(Bundle.main.bundleIdentifier ?? "?")")
+        TunnelBeacon.sendAndWait("\(diagStage)-startTunnel")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
-                self.stage = "starting"
-                TunnelStage.write(stage: "starting")
-                try self.startService(config: config)
-                self.stage = "started"
-                TunnelStage.write(stage: "started")
-                TunnelBeacon.send("started")
+                switch diagStage {
+                case 0:
+                    // 阶段0：完全不调用 Libbox，黑洞隧道
+                    try self.applyBlackholeSettings()
+                case 1:
+                    // 阶段1：只 LibboxSetup（同扶摇参数），再黑洞
+                    try self.libboxSetupOnly()
+                    TunnelBeacon.sendAndWait("1-setup-ok")
+                    try self.applyBlackholeSettings()
+                default:
+                    // 阶段2：直连配置全流程（PlatformInterfaceImpl/openTun）
+                    try self.startService(config: Self.directConfig)
+                }
+                TunnelStage.write(stage: "diag\(diagStage)-started")
+                TunnelBeacon.sendAndWait("\(diagStage)-ok")
                 completionHandler(nil)
             } catch {
                 self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
-                TunnelStage.write(stage: "failed", error: self.lastError)
-                TunnelBeacon.send("failed")
-                NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
+                TunnelStage.write(stage: "diag\(diagStage)-failed", error: self.lastError)
+                TunnelBeacon.sendAndWait("\(diagStage)-failed")
+                NSLog("[FuyaoDiag] stage %d failed: %@", diagStage, self.lastError)
                 self.stopService()
-                completionHandler(NSError(domain: "FuyaoTunnel", code: (error as NSError).code,
-                    userInfo: [NSLocalizedDescriptionKey: "\(TunnelStage.snapshot())"] ))
+                completionHandler(NSError(domain: "FuyaoDiag", code: (error as NSError).code,
+                    userInfo: [NSLocalizedDescriptionKey: "\(TunnelStage.snapshot())"]))
             }
         }
     }
+
+    private func applyBlackholeSettings() throws {
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.0.0.1")
+        let ipv4 = NEIPv4Settings(addresses: ["10.0.0.2"], subnetMasks: ["255.255.255.0"])
+        ipv4.includedRoutes = [NEIPv4Route.default()]
+        settings.ipv4Settings = ipv4
+        settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1"])
+        settings.mtu = 1280
+        let sem = DispatchSemaphore(value: 0)
+        var applyError: Error?
+        setTunnelNetworkSettings(settings) { error in
+            applyError = error
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 10)
+        if let applyError { throw applyError }
+    }
+
+    private func libboxSetupOnly() throws {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let basePath = home + "/Library/Caches/sing-box"
+        let workingPath = basePath + "/working"
+        let tempPath = NSTemporaryDirectory() + "sing-box"
+        for dir in [basePath, workingPath, tempPath] {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        let setupOptions = LibboxSetupOptions()
+        setupOptions.basePath = basePath
+        setupOptions.workingPath = workingPath
+        setupOptions.tempPath = tempPath
+        setupOptions.logMaxLines = 300
+        setupOptions.debug = false
+        setupOptions.oomKillerEnabled = true
+        setupOptions.oomKillerDisabled = false
+        setupOptions.oomMemoryLimit = 40 * 1024 * 1024
+        var setupError: NSError?
+        guard LibboxSetup(setupOptions, &setupError) else {
+            throw setupError ?? NSError(domain: "FuyaoDiag", code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "sing-box setup 失败"])
+        }
+    }
+
+    /// 阶段2直连配置：tun 入站 + direct 出站，无任何节点凭据（同扶摇 tun 参数）
+    static let directConfig = """
+    {"log":{"level":"warn","timestamp":true},
+     "dns":{"servers":[{"type":"udp","tag":"dns-bootstrap","server":"223.5.5.5","detour":"direct"},{"type":"local","tag":"dns-local"}],"final":"dns-bootstrap","strategy":"prefer_ipv4"},
+     "inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":1280,"auto_route":true,"stack":"mixed"}],
+     "outbounds":[{"type":"direct","tag":"direct"}],
+     "route":{"auto_detect_interface":true,"default_domain_resolver":"dns-bootstrap","rules":[{"action":"sniff"},{"protocol":"dns","action":"hijack-dns"}],"final":"direct"},
+     "experimental":{"cache_file":{"enabled":false}}}
+    """
 
     private func startService(config: String) throws {
         let fm = FileManager.default

@@ -5,7 +5,7 @@ import UIKit
 
 // 扶摇 Pro 合一版一期（iOS）：登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
-// 视觉：液态玻璃版（v1.3.0）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
+// 视觉：液态玻璃版（v1.3.1）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
 
 // MARK: - 主题（深墨绿，紧凑协调）
 
@@ -225,6 +225,8 @@ final class Store: ObservableObject {
     @Published var manualMode: Bool = false
     @Published var sessionExpired: Bool = false
     @Published var latencies: [String: Int] = [:]
+    /// 测速过但超时的节点（界面显示红色「超时」，与未测速的 -- ms 区分）
+    @Published var timedOutIDs: Set<String> = []
     @Published var testingIDs: Set<String> = []
     @Published var isTestingAll: Bool = false
     @Published var autoFastest: Bool = false
@@ -271,6 +273,7 @@ final class Store: ObservableObject {
     func deleteNode(_ n: NodeItem) {
         nodes.removeAll { $0.id == n.id }
         latencies.removeValue(forKey: n.id)
+        timedOutIDs.remove(n.id)
         if selectedID == n.id {
             selectedID = nodes.first?.id ?? ""
             d.set(selectedID, forKey: "selectedID")
@@ -492,7 +495,13 @@ final class Store: ObservableObject {
         let ms = await Store.tcpLatency(host: node.host, port: node.port)
         await MainActor.run {
             testingIDs.remove(node.id)
-            if let ms { latencies[node.id] = ms } else { latencies.removeValue(forKey: node.id) }
+            if let ms {
+                latencies[node.id] = ms
+                timedOutIDs.remove(node.id)
+            } else {
+                latencies.removeValue(forKey: node.id)
+                timedOutIDs.insert(node.id)
+            }
         }
         LogStore.shared.add("测速「\(node.name)」：\(ms.map { "\($0) ms" } ?? "超时")")
     }
@@ -581,6 +590,9 @@ final class VPNManager: ObservableObject {
     @Published var message: String = ""
     /// 点连接后立即置位，界面马上显示「连接中」，不等保存/启动回调
     @Published var pendingStart = false
+    /// 本次连接成功时刻（首页连接时长计时；落盘以便 App 重开后仍按真实起点计）
+    @Published var connectedSince: Date?
+    private let connectedSinceKey = "vpn.connectedSince"
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
 
@@ -599,6 +611,8 @@ final class VPNManager: ObservableObject {
     }
 
     init() {
+        let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
+        if stored > 0 { connectedSince = Date(timeIntervalSince1970: stored) }
         observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
@@ -612,7 +626,19 @@ final class VPNManager: ObservableObject {
         if old != status {
             LogStore.shared.add("VPN状态 \(old.rawValue)→\(status.rawValue)（\(statusText)）")
         }
-        if status == .connected { pendingStart = false }
+        if status == .connected {
+            pendingStart = false
+            if connectedSince == nil {
+                let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
+                let since = stored > 0 ? Date(timeIntervalSince1970: stored) : Date()
+                connectedSince = since
+                UserDefaults.standard.set(since.timeIntervalSince1970, forKey: connectedSinceKey)
+            }
+        }
+        if manager != nil && (status == .disconnected || status == .invalid) {
+            connectedSince = nil
+            UserDefaults.standard.removeObject(forKey: connectedSinceKey)
+        }
         if (old == .connecting || old == .reasserting) && status == .disconnected {
             pendingStart = false
             message = "连接失败，正在读取隧道错误…"
@@ -675,6 +701,8 @@ final class VPNManager: ObservableObject {
 
     func stop() {
         pendingStart = false
+        connectedSince = nil
+        UserDefaults.standard.removeObject(forKey: connectedSinceKey)
         manager?.connection.stopVPNTunnel()
         message = "已断开"
         LogStore.shared.add("已断开连接")
@@ -728,7 +756,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: "1.3.0")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -1121,7 +1149,7 @@ struct ContentView: View {
         ZStack {
             FYBackground()
             VStack(spacing: 0) {
-                header
+                if tab == .home { header }
                 Group {
                     switch tab {
                     case .home: homePage
@@ -1205,7 +1233,7 @@ struct ContentView: View {
                 connectCard
                 currentNodeCard
                 modeCard
-                accountCard
+                trafficCard
                 quickNodeCard
                 Text("基于开源内核深度定制 · 节点由扶摇账号自动下发")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
@@ -1226,55 +1254,132 @@ struct ContentView: View {
         .padding(12).fyCard()
     }
 
-    private var accountCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    /// 首页流量卡（预览「本月流量」）：服务端只有已用/总量，无上下行拆分，不造数据
+    private var trafficCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let user = store.session?.user {
                 HStack(spacing: 8) {
-                    Text(planDisplayLabel(user))
-                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
-                    Text(user.planActive ? "生效中" : "未生效")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(user.planActive ? FY.bg : FY.warn)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(user.planActive ? FY.accent : FY.warn.opacity(0.18),
-                                    in: Capsule())
+                    Text("本月流量")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
-                    Text("到期 \(user.expiryText)")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
+                    Text("\(formatGb(user.trafficUsedGb)) / \(formatGb(user.trafficTotalGb)) GB")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(FY.text)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
-                        .font(.system(size: 20, weight: .bold)).foregroundColor(FY.text)
-                    Text("已用 \(formatGb(user.trafficUsedGb)) / 共 \(formatGb(user.trafficTotalGb)) GB")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
-                    Spacer()
-                    Text("\(store.fuyaoCount) 个扶摇节点")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.12))
-                        Capsule().fill(LinearGradient(colors: user.trafficFraction > 0.9 ? [FY.bad, FY.bad] : [FY.accentDeep, FY.accent, FY.accentSoft], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: geo.size.width * CGFloat(user.trafficFraction))
-                    }
-                }
-                .frame(height: 10)
-            } else {
+                trafficBar(user)
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("手动模式").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                        Text("登录扶摇账号后自动下发节点并显示流量/到期")
-                            .font(.system(size: 11)).foregroundColor(FY.muted)
-                    }
+                    Text("已用 \(formatGb(user.trafficUsedGb)) GB")
                     Spacer()
-                    Button("登录") { showLoginAgain = true }
-                        .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(FY.accent, in: Capsule())
+                    Text("到期 \(expiryShortText(user))")
+                    Spacer()
+                    Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
                 }
+                .font(.system(size: 12)).foregroundColor(FY.muted)
+            } else {
+                manualModePrompt
             }
         }
         .padding(16).fyCard(cornerRadius: 26)
+    }
+
+    private var manualModePrompt: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("手动模式").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
+                Text("登录扶摇账号后自动下发节点并显示流量/到期")
+                    .font(.system(size: 11)).foregroundColor(FY.muted)
+            }
+            Spacer()
+            Button("登录") { showLoginAgain = true }
+                .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(FY.accent, in: Capsule())
+        }
+    }
+
+    private func trafficBar(_ user: FuyaoUser) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.12))
+                Capsule().fill(LinearGradient(colors: user.trafficFraction > 0.9 ? [FY.bad, FY.bad] : [FY.accentDeep, FY.accent, FY.accentSoft], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: geo.size.width * CGFloat(user.trafficFraction))
+            }
+        }
+        .frame(height: 10)
+    }
+
+    private func expiryShortText(_ user: FuyaoUser) -> String {
+        guard let d = user.expiryDate else { return user.planActive ? "—" : "未开通" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    /// 我的页账号玻璃卡：头像 logo、邮箱、有效/未生效徽章（按真实状态）
+    private var meAccountCard: some View {
+        HStack(spacing: 13) {
+            FuyaoLogoView(size: 52, cornerRadius: 16)
+            if let user = store.session?.user {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(user.email)
+                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                        .lineLimit(1)
+                    Text("\(planDisplayLabel(user)) · \(user.planActive ? "有效期内" : "未开通/已到期")")
+                        .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+                }
+                Spacer()
+                Text(user.planActive ? "有效" : "未生效")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(user.planActive ? FY.accent : FY.warn)
+                    .padding(.horizontal, 11).padding(.vertical, 5)
+                    .background((user.planActive ? FY.accent : FY.warn).opacity(0.16), in: Capsule())
+                    .overlay(Capsule().stroke((user.planActive ? FY.accent : FY.warn).opacity(0.45), lineWidth: 1))
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手动模式").font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                    Text("未登录扶摇账号")
+                        .font(.system(size: 12)).foregroundColor(FY.muted)
+                }
+                Spacer()
+                Button("登录") { showLoginAgain = true }
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(FY.accent, in: Capsule())
+            }
+        }
+        .padding(16).fyCard(cornerRadius: 28)
+    }
+
+    /// 我的页套餐流量卡（预览 400GB 大卡）
+    private func mePlanCard(_ user: FuyaoUser) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(formatGb(user.trafficTotalGb))
+                            .font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                        Text("GB").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.muted)
+                    }
+                    Text("套餐流量").font(.system(size: 12)).foregroundColor(FY.muted)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("到期时间").font(.system(size: 12)).foregroundColor(FY.muted)
+                    Text(expiryShortText(user))
+                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                }
+            }
+            trafficBar(user)
+            HStack(spacing: 8) {
+                Text("已用 \(formatGb(user.trafficUsedGb)) GB")
+                Spacer()
+                Text("\(store.fuyaoCount) 个扶摇节点")
+                Spacer()
+                Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
+            }
+            .font(.system(size: 12)).foregroundColor(FY.muted)
+        }
+        .padding(16).fyCard(cornerRadius: 28)
     }
 
     private func planDisplayLabel(_ user: FuyaoUser) -> String {
@@ -1343,9 +1448,17 @@ struct ContentView: View {
             Text(vpn.statusText)
                 .font(.system(size: 27, weight: .bold)).foregroundColor(FY.text)
                 .padding(.top, 14)
-            Text(store.selected.map { "\($0.name) · \(modeHint)" } ?? "未选择节点，先去节点页选一个")
-                .font(.system(size: 14)).foregroundColor(FY.muted).lineLimit(1)
+            if vpn.status == .connected, let since = vpn.connectedSince {
+                TimelineView(.periodic(from: since, by: 1)) { ctx in
+                    Text("\(durationText(since: since, now: ctx.date)) · \(modeName)")
+                        .font(.system(size: 14, design: .monospaced)).foregroundColor(FY.muted)
+                }
                 .padding(.top, 5)
+            } else {
+                Text(store.selected.map { "\($0.name) · \(modeHint)" } ?? "未选择节点，先去节点页选一个")
+                    .font(.system(size: 14)).foregroundColor(FY.muted).lineLimit(1)
+                    .padding(.top, 5)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 18)
@@ -1364,6 +1477,8 @@ struct ContentView: View {
                 if let sel = store.selected, let ms = store.latencies[sel.id] {
                     Text("\(ms) ms").font(.system(size: 16, weight: .bold))
                         .foregroundColor(latencyColor(ms))
+                } else if let sel = store.selected, store.timedOutIDs.contains(sel.id) {
+                    Text("超时").font(.system(size: 15, weight: .bold)).foregroundColor(FY.bad)
                 } else {
                     Text("-- ms").font(.system(size: 14)).foregroundColor(FY.faint)
                 }
@@ -1428,6 +1543,19 @@ struct ContentView: View {
         .padding(5)
         .fyCard(cornerRadius: 32)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: store.mode)
+    }
+
+    private var modeName: String {
+        switch store.mode {
+        case "global": return "全局模式"
+        case "direct": return "直连模式"
+        default: return "规则模式"
+        }
+    }
+
+    private func durationText(since: Date, now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(since)))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 
     private var modeHint: String {
@@ -1540,66 +1668,98 @@ struct ContentView: View {
 
     private var nodesPage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(FY.muted)
-                    TextField("搜索节点", text: $search)
-                        .font(.system(size: 13)).foregroundColor(FY.text)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12)).foregroundColor(FY.muted)
-                        }
+            VStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("节点").font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                        Text("\(store.nodes.count) 个节点 · 当前 \(store.selected?.name ?? "未选择")")
+                            .font(.system(size: 13)).foregroundColor(FY.muted).lineLimit(1)
                     }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .fyCard(cornerRadius: 24)
-
-                HStack(spacing: 8) {
+                    Spacer()
+                    Button { showImport = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                            .frame(width: 44, height: 44).fyCard(cornerRadius: 22)
+                    }
+                    .accessibilityLabel("手动导入")
                     Button { testAllNodes() } label: {
                         HStack(spacing: 5) {
                             if store.isTestingAll {
                                 ProgressView().tint(FY.accent).scaleEffect(0.7)
                             } else {
-                                Image(systemName: "bolt").font(.system(size: 12))
+                                Image(systemName: "bolt.fill").font(.system(size: 13))
                             }
-                            Text("全部测速").font(.system(size: 12, weight: .semibold))
+                            Text(store.isTestingAll ? "测速中" : "测速")
+                                .font(.system(size: 14, weight: .semibold))
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .fyCard().foregroundColor(FY.accent)
+                        .foregroundColor(FY.accent)
+                        .padding(.horizontal, 18).frame(height: 44)
+                        .fyCard(cornerRadius: 22)
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                     .disabled(store.isTestingAll || store.nodes.isEmpty)
+                    .opacity(store.nodes.isEmpty ? 0.5 : 1)
+                }
+                .padding(.top, 8)
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(FY.muted)
+                        TextField("搜索节点", text: $search)
+                            .font(.system(size: 13)).foregroundColor(FY.text)
+                        if !search.isEmpty {
+                            Button { search = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12)).foregroundColor(FY.muted)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .fyCard(cornerRadius: 22)
                     Button { store.setSortByLatency(!store.sortByLatency) } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
-                            Text(store.sortByLatency ? "按延迟排序中" : "按延迟排序")
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 11))
+                            Text(store.sortByLatency ? "延迟排序中" : "按延迟排序")
                                 .font(.system(size: 12, weight: .semibold))
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .fyCard().foregroundColor(store.sortByLatency ? FY.accent : FY.text)
+                        .foregroundColor(store.sortByLatency ? FY.accent : FY.text)
+                        .padding(.horizontal, 13).padding(.vertical, 10)
+                        .fyCard(cornerRadius: 22)
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
 
                 if filteredNodes.isEmpty {
                     VStack(spacing: 5) {
                         Text("还没有节点").font(.system(size: 13, weight: .semibold)).foregroundColor(FY.text)
                         Text(store.session == nil ? "登录扶摇账号自动下发，或点 + 手动导入"
-                                                   : "点右上角刷新重新拉取节点")
+                                                   : "去「我的」更新订阅重新拉取节点")
                             .font(.system(size: 11)).foregroundColor(FY.muted)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 24).fyCard()
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(filteredNodes) { node in
+                            nodeRow(node, compact: false, inGroup: true)
+                            if node.id != filteredNodes.last?.id {
+                                Divider().background(FY.line.opacity(0.55))
+                                    .padding(.leading, 67).padding(.trailing, 13)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .fyCard(cornerRadius: 28)
                 }
-                ForEach(filteredNodes) { node in
-                    nodeRow(node, compact: false)
-                }
-                Text("长按节点：测速 / 二维码 / 复制 / 删除")
+                Text("延迟为最近一次测速结果 · 长按节点：测速 / 二维码 / 复制 / 删除")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
                     .padding(.top, 2).padding(.bottom, 104)
             }
         }
     }
 
-    private func nodeRow(_ node: NodeItem, compact: Bool) -> some View {
+    private func nodeRow(_ node: NodeItem, compact: Bool, inGroup: Bool = false) -> some View {
         let selected = node.id == store.selectedID
         return Button { selectNode(node) } label: {
             HStack(spacing: 10) {
@@ -1614,15 +1774,17 @@ struct ContentView: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(FY.panel2, in: Capsule())
                     }
-                    Text(compact ? node.proto : "\(node.proto) · \(node.address)")
+                    Text(transportLabel(node))
                         .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
                 }
                 Spacer()
                 if store.testingIDs.contains(node.id) {
                     ProgressView().tint(FY.accent).scaleEffect(0.7)
                 } else if let ms = store.latencies[node.id] {
-                    Text("\(ms) ms").font(.system(size: 12, weight: .semibold))
+                    Text("\(ms) ms").font(.system(size: 14, weight: .semibold))
                         .foregroundColor(latencyColor(ms))
+                } else if store.timedOutIDs.contains(node.id) {
+                    Text("超时").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.bad)
                 } else if node.recognized {
                     Text("-- ms").font(.system(size: 11)).foregroundColor(FY.muted)
                 }
@@ -1645,7 +1807,7 @@ struct ContentView: View {
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
                             .stroke(Color.white.opacity(0.32), lineWidth: 1))
-                } else if !compact {
+                } else if !compact && !inGroup {
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
                         .fill(Color.white.opacity(0.045))
                         .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
@@ -1675,6 +1837,26 @@ struct ContentView: View {
                 store.deleteNode(node)
                 showToast(node.isFuyao ? "已删除，刷新后会重新下发" : "已删除「\(node.name)」")
             } label: { Label("删除节点", systemImage: "trash") }
+        }
+    }
+
+    /// 副标题「协议 · 传输」按节点链接真实类型：Hy2 走 UDP，VLESS/Trojan 看 type
+    /// 参数（默认 TCP），SS 双栈；查不到（未识别链接）才保留地址。
+    private func transportLabel(_ node: NodeItem) -> String {
+        guard node.recognized, let sep = node.raw.range(of: "://") else { return node.address }
+        let scheme = String(node.raw[..<sep.lowerBound]).lowercased()
+        let type = URLComponents(string: node.raw)?.queryItems?
+            .first { $0.name.lowercased() == "type" }?.value?.lowercased() ?? ""
+        switch scheme {
+        case "hysteria2", "hy2":
+            return "\(node.proto) · UDP"
+        case "vless", "trojan":
+            let t = type == "ws" ? "WS" : type == "grpc" ? "gRPC" : "TCP"
+            return "\(node.proto) · \(t)"
+        case "ss":
+            return "\(node.proto) · TCP/UDP"
+        default:
+            return node.address
         }
     }
 
@@ -1764,56 +1946,166 @@ struct ContentView: View {
 
     private var mePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 8) {
-                accountCard
-                if store.session != nil {
-                    settingRow("刷新账号与节点", "流量、到期、节点一起更新") { refreshAll() }
-                    settingRow("去官网续费 / 买流量包", "fuyao888.top") {
-                        if let url = URL(string: FuyaoAPI.base) { UIApplication.shared.open(url) }
+            VStack(spacing: 12) {
+                Text("我的").font(.system(size: 32, weight: .bold)).foregroundColor(FY.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+                if store.sessionExpired {
+                    banner("登录已失效，流量/到期是缓存数据", actionTitle: "重新登录") {
+                        showLoginAgain = true
                     }
-                } else {
-                    settingRow("登录扶摇账号", "自动下发节点，显示流量/到期") { showLoginAgain = true }
+                }
+                meAccountCard
+                if let user = store.session?.user {
+                    mePlanCard(user)
+                }
+
+                groupCard {
+                    iconRow(icon: "doc.text", title: "日志", sub: "连接与测速记录") { showLogs = true }
+                    rowDivider
+                    if store.session != nil {
+                        iconRow(icon: "arrow.clockwise", title: "更新订阅",
+                                sub: "流量、到期、节点一起更新",
+                                trailing: lastRefreshText) { refreshAll() }
+                        rowDivider
+                        iconRow(icon: "cart", title: "去官网续费 / 买流量包", sub: "fuyao888.top") {
+                            if let url = URL(string: FuyaoAPI.base) { UIApplication.shared.open(url) }
+                        }
+                    } else {
+                        iconRow(icon: "person.crop.circle", title: "登录扶摇账号",
+                                sub: "自动下发节点，显示流量/到期") { showLoginAgain = true }
+                    }
+                    rowDivider
+                    iconRow(icon: "cpu", title: "内核选择",
+                            sub: "\(store.coreKind.displayName)（当前）· mihomo 筹备中") { showCorePicker = true }
+                    rowDivider
+                    toggleRow(icon: "bolt", title: "自动选最快",
+                              sub: "测速后自动切到延迟最低的节点",
+                              isOn: Binding(get: { store.autoFastest },
+                                            set: { store.setAutoFastest($0) }))
                 }
 
                 sectionTitle("手动备用")
-                settingRow("手动导入节点 / 订阅", "粘贴、扫码、相册识别") { showImport = true }
-                manualSubsCard
-                settingRow("清空手动节点", "只删手动/订阅节点，扶摇节点保留") {
-                    store.clearManualNodes()
-                    showToast("手动节点已清空")
+                groupCard {
+                    iconRow(icon: "square.and.arrow.down", title: "手动导入节点 / 订阅",
+                            sub: "粘贴、扫码、相册识别") { showImport = true }
+                    rowDivider
+                    iconRow(icon: "trash", title: "清空手动节点",
+                            sub: "只删手动/订阅节点，扶摇节点保留") {
+                        store.clearManualNodes()
+                        showToast("手动节点已清空")
+                    }
                 }
+                manualSubsCard
 
                 sectionTitle("连接")
-                settingRow("内核", "\(store.coreKind.displayName)（当前）· mihomo 筹备中") { showCorePicker = true }
-                settingRow("日志", "查隧道状态、复制 / 清空日志") { showLogs = true }
-                settingRow("VPN 状态", vpn.statusText) {
-                    vpn.load()
-                    showToast("状态已刷新：\(vpn.statusText)")
+                groupCard {
+                    iconRow(icon: "antenna.radiowaves.left.and.right", title: "VPN 状态",
+                            sub: vpn.statusText) {
+                        vpn.load()
+                        showToast("状态已刷新：\(vpn.statusText)")
+                    }
+                    rowDivider
+                    iconRow(icon: "xmark.shield", title: "删除 VPN 配置",
+                            sub: "断开并移除系统里的配置") { vpn.deleteConfig() }
                 }
-                settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
 
                 sectionTitle("关于")
-                settingRow("版本", "扶摇Pro 1.3.0（液态玻璃 · 多内核深度定制）") {
-                    showToast("登录自动订阅 · 测速 · 规则/全局/直连")
-                }
-                settingRow("开源声明", "基于开源内核深度定制，保留原许可证") {
-                    showToast("当前内核 sing-box（GPL-3.0），mihomo 筹备中")
-                }
-                if store.session != nil {
-                    Button {
-                        if vpn.isOn { vpn.stop() }
-                        store.logout()
-                        tab = .home
-                        showToast("已退出登录")
-                    } label: {
-                        Text("退出登录").font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .fyCard().foregroundColor(FY.bad)
+                groupCard {
+                    iconRow(icon: "info.circle", title: "关于扶摇Pro",
+                            sub: "液态玻璃 · 多内核深度定制",
+                            trailing: "v\(appVersionText)") {
+                        showToast("登录自动订阅 · 测速 · 规则/全局/直连")
+                    }
+                    rowDivider
+                    iconRow(icon: "doc.plaintext", title: "开源声明",
+                            sub: "基于开源内核深度定制，保留原许可证") {
+                        showToast("当前内核 sing-box（GPL-3.0），mihomo 筹备中")
+                    }
+                    if store.session != nil {
+                        rowDivider
+                        iconRow(icon: "rectangle.portrait.and.arrow.right", title: "退出登录",
+                                sub: "扶摇节点一并清除，手动节点保留", danger: true) {
+                            if vpn.isOn { vpn.stop() }
+                            store.logout()
+                            tab = .home
+                            showToast("已退出登录")
+                        }
                     }
                 }
                 Spacer(minLength: 84)
             }
         }
+    }
+
+    private var appVersionText: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"
+    }
+
+    /// 上次账号刷新时间（session 落盘时刻），无记录不显示
+    private var lastRefreshText: String? {
+        guard let saved = store.session?.savedAt else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = Calendar.current.isDateInToday(saved) ? "'今天' HH:mm" : "MM-dd HH:mm"
+        return f.string(from: saved)
+    }
+
+    private var rowDivider: some View {
+        Divider().background(FY.line.opacity(0.55)).padding(.leading, 66)
+    }
+
+    private func groupCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .padding(.vertical, 6)
+            .fyCard(cornerRadius: 28)
+    }
+
+    private func iconBadge(_ icon: String, danger: Bool = false) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundColor(danger ? FY.bad : FY.accent)
+            .frame(width: 38, height: 38)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.18), lineWidth: 1))
+    }
+
+    private func iconRow(icon: String, title: String, sub: String,
+                         trailing: String? = nil, danger: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                iconBadge(icon, danger: danger)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(danger ? FY.bad : FY.text)
+                    Text(sub).font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+                }
+                Spacer()
+                if let trailing {
+                    Text(trailing).font(.system(size: 13)).foregroundColor(FY.muted)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.faint)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleRow(icon: String, title: String, sub: String,
+                           isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            iconBadge(icon)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                Text(sub).font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: isOn).labelsHidden().tint(FY.accent)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
     }
 
     private func sectionTitle(_ s: String) -> some View {
@@ -1884,22 +2176,6 @@ struct ContentView: View {
                 showToast(msg)
             }
         }
-    }
-
-    private func settingRow(_ title: String, _ sub: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
-                    Text(sub).font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundColor(FY.faint)
-            }
-            .padding(.horizontal, 17).padding(.vertical, 14).fyCard(cornerRadius: 24)
-            .contentShape(RoundedRectangle(cornerRadius: 24))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: 底部导航

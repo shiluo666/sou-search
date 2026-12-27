@@ -153,7 +153,7 @@ enum FuyaoAPI {
         var req = URLRequest(url: URL(string: base + path)!)
         req.httpMethod = method
         req.timeoutInterval = 20
-        req.setValue("Fuyao/1.0.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("FuyaoPro/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         if let cookieHeader { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
         if let jsonBody {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -236,7 +236,7 @@ enum FuyaoAPI {
 // MARK: - 钥匙串（只存登录态，不存密码）
 
 enum KeychainStore {
-    private static let service = "com.shiluo.fuyao.session"
+    private static let service = "com.shiluo.fuyaopro.session"
     private static let account = "fuyao-session"
 
     static func save(_ session: FuyaoSession) {
@@ -402,12 +402,4 @@ private struct WebPageView: UIViewRepresentable {
         return web
     }
     func updateUIView(_ web: WKWebView, context: Context) {}
-}
-
-// 基础版配色（米白底，与 ContentView 一致）
-enum FY {
-    static let bg = Color(red: 0.957, green: 0.945, blue: 0.918)
-    static let text = Color.primary
-    static let muted = Color(red: 0.604, green: 0.584, blue: 0.541)
-    static let accent = Color(red: 0.753, green: 0.224, blue: 0.169)
 }

@@ -2,6 +2,7 @@ import SwiftUI
 import ActivityKit
 import CryptoKit
 import CommonCrypto
+import ImageIO
 
 // MARK: - Models
 struct Traffic: Codable { struct Node: Codable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node?; let nextin: Node? }
@@ -1445,11 +1446,29 @@ struct FuyaoView: View {
 
 // MARK: 扶摇充值审核（账户二级菜单）
 struct FuyaoPayData: Decodable {
-    struct Order: Decodable, Identifiable {
+    struct Order: Codable, Identifiable {
         let id: String; let email: String; let amount: Double; let state: String
         let created: Double; let screenshotAt: Double?; let expiresAt: Double?; let hasProof: Bool?
+        enum CodingKeys: String, CodingKey { case id, email, amount, state, created, screenshotAt, expiresAt, hasProof }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.flexString(.id); email = c.flexString(.email)
+            amount = c.flexDouble(.amount); state = c.flexString(.state)
+            created = c.flexDouble(.created)
+            screenshotAt = (try? c.decodeIfPresent(Double.self, forKey: .screenshotAt)) ?? nil
+            expiresAt = (try? c.decodeIfPresent(Double.self, forKey: .expiresAt)) ?? nil
+            hasProof = (try? c.decodeIfPresent(Bool.self, forKey: .hasProof)) ?? nil
+        }
     }
-    let ok: Bool; let orders: [Order]
+    // 扶摇 Worker 返回 ok:1(数字) 不是 true, 必须容错解码, 否则 HTTP 200 也整包解析失败
+    let ok: Bool; let orders: [Order]; let err: String?
+    enum CodingKeys: String, CodingKey { case ok, orders, err, error }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.flexBool(.ok)
+        orders = (try? c.decodeIfPresent([Order].self, forKey: .orders)) ?? nil ?? []
+        err = c.flexOptString(.err) ?? c.flexOptString(.error)
+    }
 }
 struct FuyaoPayView: View {
     let session: String
@@ -1482,14 +1501,16 @@ struct FuyaoPayView: View {
         }
         guard let url = signed("/fuyao-pay", "", "") else { return }
         var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-        req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if let decoded = try? JSONDecoder().decode(FuyaoPayData.self, from: d), decoded.ok {
-                orders = decoded.orders; errorText = nil
+            if let decoded = try? JSONDecoder().decode(FuyaoPayData.self, from: d) {
+                if decoded.ok { orders = decoded.orders; errorText = nil }
+                else if orders == nil { errorText = "充值审核加载失败：\(decoded.err ?? "后端返回 ok=false")，下拉重试" }
             } else if orders == nil {
-                errorText = code == 401 ? "登录失效，重新输入管理密码" : "充值审核加载失败（HTTP \(code)），下拉重试"
+                errorText = code == 401 ? "登录失效，重新输入管理密码"
+                    : "充值审核数据解析失败（HTTP \(code)），下拉重试"
             }
         } catch {
             if orders == nil { errorText = "网络请求失败，下拉重试" }
@@ -1502,7 +1523,7 @@ struct FuyaoPayView: View {
         busyId = order.id; actionText = nil
         Task {
             var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-            req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+            req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
             struct R: Decodable { let ok: Bool; let message: String? }
             do {
                 let (d, _) = try await URLSession.shared.data(for: req)
@@ -1557,21 +1578,9 @@ struct FuyaoPayView: View {
                                         .background(Color.black.opacity(0.05))
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
                                 } else {
-                                    Button { proofOrder = o } label: {
-                                        AsyncImage(url: proofURL(o.id)) { phase in
-                                            if let img = phase.image {
-                                                img.resizable().scaledToFit().frame(maxHeight: 220)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            } else if phase.error != nil {
-                                                Text("截图加载失败，点重试").font(.system(size: 13)).foregroundColor(muted)
-                                                    .frame(maxWidth: .infinity).padding(.vertical, 18)
-                                                    .background(Color.black.opacity(0.05))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            } else {
-                                                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 18)
-                                            }
-                                        }
-                                    }.buttonStyle(.plain)
+                                    SlsmsProofImage(orderId: "fuyao-" + o.id, large: false,
+                                                    makeURL: { proofURL(o.id) },
+                                                    onTap: { proofOrder = o })
                                 }
                                 Text(o.hasProof == false ? "这单没有付款截图，核对到账记录后再放行" : "点截图看大图，核对金额和备注订单号后再放行")
                                     .font(.system(size: 12)).foregroundColor(muted)
@@ -1607,10 +1616,9 @@ struct FuyaoPayView: View {
             }
         }
         .task { await load() }
-        .confirmationDialog(
+        .alert(
             confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
-            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } }),
-            titleVisibility: .visible
+            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } })
         ) {
             if let o = confirmTarget {
                 Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : "确认拒绝",
@@ -1628,13 +1636,8 @@ struct FuyaoPayView: View {
         .sheet(item: $proofOrder) { o in
             NavigationStack {
                 ScrollView([.vertical, .horizontal]) {
-                    AsyncImage(url: proofURL(o.id)) { phase in
-                        if let img = phase.image {
-                            img.resizable().scaledToFit()
-                        } else if phase.error != nil {
-                            Text("截图加载失败，关闭后重试").foregroundColor(muted).padding()
-                        } else { ProgressView().padding() }
-                    }
+                    SlsmsProofImage(orderId: "fuyao-" + o.id, large: true,
+                                    makeURL: { proofURL(o.id) })
                 }
                 .navigationTitle("支付截图 · \(o.id)")
                 .navigationBarTitleDisplayMode(.inline)
@@ -2618,20 +2621,20 @@ struct BarkSettingsView: View {
 
 // MARK: 接码专区（今日订单/收入/退款、待审核、待付款、上游、最近订单）
 // 数据走 /api/fuyao-admin/slsms: 复用扶摇管理会话签名, 接码管理密钥只在后端
-struct SlsmsData: Decodable {
-    struct Today: Decodable {
+struct SlsmsData: Codable {
+    struct Today: Codable {
         let orders: Int; let revenue: Double; let refunds: Double
         let done: Int; let waiting: Int; let refunded: Int
         let rechargeOrders: Int; let rechargePaid: Double
     }
-    struct Total: Decodable { let orders: Int; let revenue: Double; let refunds: Double }
-    struct Order: Decodable, Identifiable {
+    struct Total: Codable { let orders: Int; let revenue: Double; let refunds: Double }
+    struct Order: Codable, Identifiable {
         let id: String; let kind: String; let label: String
         let amount: Double; let state: String; let method: String?
         let created: Double; let screenshotAt: Double?; let expiresAt: Double?; let hasProof: Bool?
     }
-    struct Price: Decodable { let name: String; let cost: Double; let count: Int }
-    struct Upstream: Decodable {
+    struct Price: Codable { let name: String; let cost: Double; let count: Int }
+    struct Upstream: Codable {
         let ok: Bool; let down: Bool; let checkedAt: Double
         let balance: Double?; let prices: [String: Price]
     }
@@ -2683,11 +2686,24 @@ struct SlsmsProofImage: View {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = 15
-        req.setValue("StatusApp/1.10.8", forHTTPHeaderField: "User-Agent")
+        req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200, let img = UIImage(data: d) else { failed = true; return }
+            guard code == 200 else { failed = true; return }
+            // 解码/缩图放后台线程, 大截图不在主线程解码卡滚动
+            let maxPx = large ? 1600 : 900
+            let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let src = CGImageSourceCreateWithData(d as CFData, nil) else { return UIImage(data: d) }
+                let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                             kCGImageSourceThumbnailMaxPixelSize: maxPx,
+                                             kCGImageSourceCreateThumbnailWithTransform: true]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                    return UIImage(cgImage: cg)
+                }
+                return UIImage(data: d)
+            }.value
+            guard let img else { failed = true; return }
             Self.cache.setObject(img, forKey: orderId as NSString)
             image = img
         } catch {
@@ -2700,6 +2716,14 @@ struct SlsmsView: View, Equatable {
     // 父视图被全局 Store 每 3 秒刷新重绘时, 接码页输入没变就不重跑 body
     static func == (a: SlsmsView, b: SlsmsView) -> Bool { a.active == b.active }
     let active: Bool
+    init(active: Bool) {
+        self.active = active
+        // 本地缓存秒开: 上次数据先显示, 后台静默刷新, 不整页空白等接口(冷缓存实测约6秒)
+        if let raw = UserDefaults.standard.data(forKey: "slsmsCacheV1"),
+           let cached = try? JSONDecoder().decode(SlsmsData.self, from: raw) {
+            _data = State(initialValue: cached)
+        }
+    }
     @AppStorage("fuyaoToken") private var token = ""
     @AppStorage("fuyaoSession") private var session = ""
     @State private var data: SlsmsData?
@@ -2727,7 +2751,7 @@ struct SlsmsView: View, Equatable {
         busyId = order.id; actionText = nil
         Task {
             var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-            req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+            req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
             struct R: Decodable { let ok: Bool; let already: Bool?; let message: String? }
             do {
                 let (d, _) = try await URLSession.shared.data(for: req)
@@ -2755,7 +2779,7 @@ struct SlsmsView: View, Equatable {
             .map { String(format: "%02x", $0) }.joined()
         guard let url = URL(string: "https://status.shiluo.net/api/fuyao-admin/slsms?t=\(t)&s=\(sig)") else { return }
         var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
-        req.setValue("StatusApp/1.10.8", forHTTPHeaderField: "User-Agent")
+        req.setValue("StatusApp/1.10.9", forHTTPHeaderField: "User-Agent")
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -2764,6 +2788,9 @@ struct SlsmsView: View, Equatable {
             }
             if let decoded = try? JSONDecoder().decode(SlsmsData.self, from: d), decoded.ok {
                 data = decoded; errorText = nil; lastLoadAt = Date()
+                if let raw = try? JSONEncoder().encode(decoded) {
+                    UserDefaults.standard.set(raw, forKey: "slsmsCacheV1")
+                }
             } else if data == nil {
                 errorText = "接码数据加载失败（HTTP \(code)），下拉重试"
             }
@@ -2945,7 +2972,21 @@ struct SlsmsView: View, Equatable {
                         Text("更新于 \(clock(d.now)) · 下拉刷新")
                             .font(.system(size: 12)).foregroundColor(muted)
                     } else if errorText == nil {
-                        Text("加载中…").foregroundColor(muted)
+                        // 首次无缓存: 骨架占位, 不整页空白
+                        ForEach(0..<3, id: \.self) { _ in
+                            GlassCard {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.07))
+                                        .frame(width: 140, height: 16)
+                                    RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.05))
+                                        .frame(maxWidth: .infinity).frame(height: 44)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("加载中…").foregroundColor(muted)
+                        }
                     }
                 }.padding(.horizontal, Layout.page).padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { await load(force: true) }
@@ -2982,6 +3023,11 @@ struct SlsmsView: View, Equatable {
                 }
             }
         }
+        .task {
+            // 预取: App 启动后稍等1.5秒后台拉一次, 第一次点开接码页直接有数据
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await load()
+        }
         .task(id: active) {
             guard active else { return }
             await load()
@@ -2994,4 +3040,4 @@ struct SlsmsView: View, Equatable {
     }
 }
 
-// build trigger v1.10.8 slsms lag/proof/alert fix
+// build trigger v1.10.9 slsms cache/prefetch + fuyao-pay ok:1 decode fix

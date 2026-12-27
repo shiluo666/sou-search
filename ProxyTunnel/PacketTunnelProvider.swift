@@ -36,12 +36,31 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "tunnel"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.5"),
+            URLQueryItem(name: "v", value: "1.1.0"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    /// 等信标发完（或 3 秒超时）再继续：异步发会在进程退出时丢信标，
+    /// 2026-12-27 诊断证实原包就是这样看起来像扩展没被拉起。
+    static func sendAndWait(_ stage: String) {
+        let bundle = Bundle.main.bundleIdentifier ?? "?"
+        var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon")!
+        comps.queryItems = [
+            URLQueryItem(name: "src", value: "tunnel"),
+            URLQueryItem(name: "stage", value: stage),
+            URLQueryItem(name: "b", value: bundle),
+            URLQueryItem(name: "v", value: "1.1.0"),
+        ]
+        guard let url = comps.url else { return }
+        var req = URLRequest(url: url, timeoutInterval: 3)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 3)
     }
 }
 
@@ -54,7 +73,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         TunnelStage.write(stage: "startTunnel-entered bundle=\(Bundle.main.bundleIdentifier ?? "?")")
-        TunnelBeacon.send("startTunnel")
+        TunnelBeacon.sendAndWait("startTunnel")
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let config = proto?.providerConfiguration?["config"] as? String
         guard let config, !config.isEmpty else {
@@ -71,12 +90,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 try self.startService(config: config)
                 self.stage = "started"
                 TunnelStage.write(stage: "started")
-                TunnelBeacon.send("started")
+                TunnelBeacon.sendAndWait("started")
                 completionHandler(nil)
             } catch {
                 self.lastError = "\(type(of: error)) \((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                 TunnelStage.write(stage: "failed", error: self.lastError)
-                TunnelBeacon.send("failed")
+                TunnelBeacon.sendAndWait("failed")
                 NSLog("[FuyaoTunnel] start failed: %@", self.lastError)
                 self.stopService()
                 completionHandler(NSError(domain: "FuyaoTunnel", code: (error as NSError).code,
@@ -85,15 +104,36 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func startService(config: String) throws {
+    /// Libbox 路径：必须够短（command.sock 全路径 <104，否则 bind invalid argument，
+    /// 2026-12-27 真机 117 字符失败），且容器根目录本身不可写（home/sb 报 513），
+    /// 故用 home/tmp（sock 约97）；失败再退 home/Library（sock 约101）。
+    private func makeLibboxPaths() throws -> (base: String, working: String, temp: String) {
         let fm = FileManager.default
         let home = NSHomeDirectory()
-        let basePath = home + "/Library/Caches/sing-box"
-        let workingPath = basePath + "/working"
-        let tempPath = NSTemporaryDirectory() + "sing-box"
-        for dir in [basePath, workingPath, tempPath] {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var lastError: Error?
+        for base in [home + "/tmp", home + "/Library"] {
+            do {
+                let working = base + "/w"
+                let temp = base + "/t"
+                for dir in [base, working, temp] {
+                    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                }
+                TunnelStage.write(stage: "basePath=\(base) len=\(base.count) sockLen=\(base.count + 13)")
+                return (base, working, temp)
+            } catch {
+                lastError = error
+                TunnelStage.write(stage: "basePath-failed \(base)", error: error.localizedDescription)
+            }
         }
+        throw lastError ?? NSError(domain: "FuyaoTunnel", code: 5,
+            userInfo: [NSLocalizedDescriptionKey: "Libbox 路径创建失败"])
+    }
+
+    private func startService(config: String) throws {
+        let paths = try makeLibboxPaths()
+        let basePath = paths.base
+        let workingPath = paths.working
+        let tempPath = paths.temp
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath
@@ -199,7 +239,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         TunnelStage.write(stage: "openTun-entered")
-        TunnelBeacon.send("openTun")
+        TunnelBeacon.sendAndWait("openTun")
         guard let tunnel, let options else {
             throw NSError(domain: "FuyaoTunnel", code: 10,
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])

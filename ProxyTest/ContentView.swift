@@ -653,7 +653,7 @@ final class VPNManager: ObservableObject {
                     comps.queryItems = [URLQueryItem(name: "src", value: "app"),
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
-                                        URLQueryItem(name: "v", value: "1.0.5")]
+                                        URLQueryItem(name: "v", value: "1.1.0")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData

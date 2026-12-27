@@ -31,8 +31,7 @@ enum SingBoxConfig {
             "dns": [
                 "servers": [
                     ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
-                    ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5", "detour": "direct"],
-                    ["type": "local", "tag": "dns-local"],
+                    ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5"],
                 ],
                 "final": "dns-remote",
                 "strategy": "prefer_ipv4",

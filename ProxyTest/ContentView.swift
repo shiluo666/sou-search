@@ -5,7 +5,7 @@ import UIKit
 
 // 扶摇 Pro 合一版一期（iOS）：登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
-// 视觉：液态玻璃版（v1.3.3，底部导航可拖动液态透镜）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
+// 视觉：液态玻璃版（v1.3.4，全 App 按钮真 Liquid Glass + 底部导航可拖动液态透镜）——深墨绿光晕底、真 Liquid Glass 卡片、玻璃圆球连接钮、浮动胶囊导航。
 
 // MARK: - 主题（深墨绿，紧凑协调）
 
@@ -103,6 +103,90 @@ extension View {
     }
     func fyGlassStrong(cornerRadius: CGFloat = 28) -> some View {
         modifier(FYGlass(cornerRadius: cornerRadius, strong: true))
+    }
+    /// 按钮真液态玻璃：iOS 26+ glassEffect interactive（触摸形变/高光跟随，
+    /// 与官方 Liquid Glass 同一系统材质），低版本 ultraThinMaterial 回退。
+    /// tint 非空时为染色玻璃（主按钮/选中态），prominent 时染色更实。
+    func fyGlassButton(cornerRadius: CGFloat = 22, tint: Color? = nil,
+                       prominent: Bool = false, interactive: Bool = true) -> some View {
+        modifier(FYGlassButton(cornerRadius: cornerRadius, tint: tint,
+                               prominent: prominent, interactive: interactive))
+    }
+    /// 输入框玻璃（非 interactive，避免打字时形变干扰）
+    func fyGlassField(cornerRadius: CGFloat = 16) -> some View {
+        modifier(FYGlassButton(cornerRadius: cornerRadius, tint: nil,
+                               prominent: false, interactive: false))
+    }
+}
+
+struct FYGlassButton: ViewModifier {
+    var cornerRadius: CGFloat
+    var tint: Color? = nil
+    var prominent: Bool = false
+    var interactive: Bool = true
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content
+                .background(
+                    LinearGradient(colors: [Color.white.opacity(prominent ? 0.10 : 0.05),
+                                            Color.white.opacity(0.01)],
+                                   startPoint: .top, endPoint: .bottom),
+                    in: shape)
+                .glassEffect(glass, in: shape)
+                .overlay(shape.stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.12),
+                                            Color.white.opacity(0.28)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
+        } else {
+            content
+                .background {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        if let tint {
+                            LinearGradient(colors: [tint.opacity(prominent ? 0.85 : 0.35),
+                                                    tint.opacity(prominent ? 0.65 : 0.18)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                    }
+                    .clipShape(shape)
+                }
+                .overlay(shape.stroke(Color.white.opacity(0.32), lineWidth: 1))
+                .shadow(color: .black.opacity(0.22), radius: 7, y: 4)
+        }
+    }
+    @available(iOS 26.0, *)
+    private var glass: Glass {
+        var g: Glass = .regular
+        if let tint { g = g.tint(tint.opacity(prominent ? 0.62 : 0.30)) }
+        if interactive { g = g.interactive() }
+        return g
+    }
+}
+
+/// 成组玻璃控件容器：iOS 26+ GlassEffectContainer 让相邻玻璃融合/形变过渡
+/// （官方成组控件的液态效果），低版本原样排列。
+struct FYGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content() }
+        } else {
+            content()
+        }
+    }
+}
+
+/// 玻璃按钮按压反馈：轻微缩放回弹，配合 interactive 玻璃的触摸形变
+struct FYPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.965 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            .animation(.spring(response: 0.32, dampingFraction: 0.72),
+                       value: configuration.isPressed)
     }
 }
 
@@ -797,7 +881,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.3")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.4")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -957,11 +1041,13 @@ struct LoginView: View {
                             Button { showPassword.toggle() } label: {
                                 Image(systemName: showPassword ? "eye.slash" : "eye")
                                     .font(.system(size: 13)).foregroundColor(FY.muted)
+                                    .frame(width: 30, height: 30)
+                                    .fyGlassButton(cornerRadius: 15)
                             }
+                            .buttonStyle(FYPressStyle())
                         }
                         .padding(.horizontal, 12).padding(.vertical, 11)
-                        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(FY.line, lineWidth: 1))
+                        .fyGlassField(cornerRadius: 16)
 
                         TurnstileView(token: $turnstileToken, status: $turnstileStatus,
                                       resetSignal: resetSignal)
@@ -985,27 +1071,29 @@ struct LoginView: View {
                                     .font(.system(size: 16, weight: .bold))
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
-                            .background(LinearGradient(colors: [FY.accentSoft, FY.accent, FY.accentDeep],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                                        in: RoundedRectangle(cornerRadius: 18))
-                            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.4), lineWidth: 1))
+                            .fyGlassButton(cornerRadius: 18, tint: FY.accent, prominent: true)
                             .foregroundColor(Color(red: 0.016, green: 0.188, blue: 0.122))
                         }
+                        .buttonStyle(FYPressStyle())
                         .disabled(busy)
                         .opacity(busy ? 0.7 : 1)
                     }
                     .padding(14).fyCard()
 
-                    HStack(spacing: 10) {
-                        Button { showWebLogin = true } label: {
-                            Text("网页登录").font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .fyCard().foregroundColor(FY.accent)
-                        }
-                        Button { onManual() } label: {
-                            Text("手动导入（备用）").font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .fyCard().foregroundColor(FY.text)
+                    FYGlassGroup {
+                        HStack(spacing: 10) {
+                            Button { showWebLogin = true } label: {
+                                Text("网页登录").font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
+                            }
+                            .buttonStyle(FYPressStyle())
+                            Button { onManual() } label: {
+                                Text("手动导入（备用）").font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    .fyGlassButton(cornerRadius: 20).foregroundColor(FY.text)
+                            }
+                            .buttonStyle(FYPressStyle())
                         }
                     }
                     Button {
@@ -1013,7 +1101,10 @@ struct LoginView: View {
                     } label: {
                         Text("没有账号 / 续费套餐：去官网 fuyao888.top")
                             .font(.system(size: 12)).foregroundColor(FY.muted)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .fyGlassButton(cornerRadius: 16)
                     }
+                    .buttonStyle(FYPressStyle())
                     Text("密码只发给扶摇官网校验，不保存在手机里；登录态存钥匙串")
                         .font(.system(size: 11)).foregroundColor(FY.muted)
                         .padding(.bottom, 24)
@@ -1050,8 +1141,7 @@ struct LoginView: View {
                 .textInputAutocapitalization(.never).disableAutocorrection(true)
         }
         .padding(.horizontal, 12).padding(.vertical, 11)
-        .background(FY.panel2, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(FY.line, lineWidth: 1))
+        .fyGlassField(cornerRadius: 16)
     }
 
     private func login() {
@@ -1146,7 +1236,7 @@ struct ContentView: View {
                         Button { showLogs = false } label: {
                             Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(FY.muted)
-                                .frame(width: 32, height: 32).fyCard(cornerRadius: 16)
+                                .frame(width: 32, height: 32).fyGlassButton(cornerRadius: 16)
                         }
                     }
                     .padding(.bottom, 10)
@@ -1241,13 +1331,13 @@ struct ContentView: View {
                             .font(.system(size: 17, weight: .semibold)).foregroundColor(FY.text)
                     }
                 }
-                .frame(width: 40, height: 40).fyCard(cornerRadius: 20)
+                .frame(width: 40, height: 40).fyGlassButton(cornerRadius: 20)
             }
             .disabled(store.refreshing)
             Button { showImport = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .semibold)).foregroundColor(FY.text)
-                    .frame(width: 40, height: 40).fyCard(cornerRadius: 20)
+                    .frame(width: 40, height: 40).fyGlassButton(cornerRadius: 20)
             }
         }
         .padding(.bottom, 10)
@@ -1294,6 +1384,9 @@ struct ContentView: View {
             Spacer()
             Button(actionTitle, action: action)
                 .font(.system(size: 12, weight: .semibold)).foregroundColor(FY.accent)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .fyGlassButton(cornerRadius: 14, tint: FY.accent)
+                .buttonStyle(FYPressStyle())
         }
         .padding(12).fyCard()
     }
@@ -1335,8 +1428,9 @@ struct ContentView: View {
             Spacer()
             Button("登录") { showLoginAgain = true }
                 .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(FY.accent, in: Capsule())
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .fyGlassButton(cornerRadius: 16, tint: FY.accent, prominent: true)
+                .buttonStyle(FYPressStyle())
         }
     }
 
@@ -1387,8 +1481,9 @@ struct ContentView: View {
                 Spacer()
                 Button("登录") { showLoginAgain = true }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(FY.accent, in: Capsule())
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent, prominent: true)
+                    .buttonStyle(FYPressStyle())
             }
         }
         .padding(14).fyCard(cornerRadius: 24)
@@ -1460,17 +1555,17 @@ struct ContentView: View {
                             .onAppear { pulse = true }
                             .onDisappear { pulse = false }
                     }
-                    // 内球：已连接薄荷绿、未连接灰绿
+                    // 内球：染色液态玻璃（已连接薄荷绿染色、未连接清玻璃），触摸形变
                     Circle()
                         .fill(LinearGradient(
                             colors: vpn.isOn
-                                ? [Color(red: 0.369, green: 0.949, blue: 0.757),
-                                   Color(red: 0.090, green: 0.710, blue: 0.498),
-                                   Color(red: 0.031, green: 0.471, blue: 0.329)]
-                                : [Color.white.opacity(0.38), Color.white.opacity(0.20),
-                                   Color.white.opacity(0.12)],
+                                ? [FY.accent.opacity(0.30), FY.accentDeep.opacity(0.22)]
+                                : [Color.white.opacity(0.10), Color.white.opacity(0.03)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 114, height: 114)
+                        .fyGlassButton(cornerRadius: 57,
+                                       tint: vpn.isOn ? FY.accent : nil,
+                                       prominent: vpn.isOn)
                         .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
                         .overlay(
                             Ellipse().fill(RadialGradient(
@@ -1531,10 +1626,10 @@ struct ContentView: View {
                     .foregroundColor(FY.faint)
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
-            .fyCard(cornerRadius: 22)
+            .fyGlassButton(cornerRadius: 22)
             .contentShape(RoundedRectangle(cornerRadius: 26))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FYPressStyle())
     }
 
     private func regionChip(_ node: NodeItem?) -> some View {
@@ -1572,12 +1667,8 @@ struct ContentView: View {
                     .background {
                         if store.mode == item.0 {
                             Capsule()
-                                .fill(LinearGradient(colors: [Color.white.opacity(0.34),
-                                                              Color.white.opacity(0.14),
-                                                              FY.accent.opacity(0.22)],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.40), lineWidth: 1))
-                                .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
+                                .fill(Color.white.opacity(0.04))
+                                .fyGlassButton(cornerRadius: 20, tint: FY.accent)
                         }
                     }
                     .contentShape(Capsule())
@@ -1586,7 +1677,7 @@ struct ContentView: View {
             }
         }
         .padding(4)
-        .fyCard(cornerRadius: 26)
+        .fyGlassStrong(cornerRadius: 26)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: store.mode)
     }
 
@@ -1640,11 +1731,17 @@ struct ContentView: View {
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundColor(FY.accent)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .fyGlassButton(cornerRadius: 14, tint: FY.accent)
                 }
+                .buttonStyle(FYPressStyle())
                 .disabled(store.isTestingAll || store.nodes.isEmpty)
                 Button { tab = .nodes } label: {
                     Text("全部").font(.system(size: 12, weight: .semibold)).foregroundColor(FY.muted)
+                        .padding(.horizontal, 11).padding(.vertical, 7)
+                        .fyGlassButton(cornerRadius: 14)
                 }
+                .buttonStyle(FYPressStyle())
             }
             if store.nodes.isEmpty {
                 Text(store.session == nil ? "点右上角 + 手动导入，或登录扶摇账号自动下发"
@@ -1724,7 +1821,7 @@ struct ContentView: View {
                     Button { showImport = true } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
-                            .frame(width: 44, height: 44).fyCard(cornerRadius: 22)
+                            .frame(width: 44, height: 44).fyGlassButton(cornerRadius: 22)
                     }
                     .accessibilityLabel("手动导入")
                     Button { testAllNodes() } label: {
@@ -1739,7 +1836,7 @@ struct ContentView: View {
                         }
                         .foregroundColor(FY.accent)
                         .padding(.horizontal, 18).frame(height: 44)
-                        .fyCard(cornerRadius: 22)
+                        .fyGlassButton(cornerRadius: 22, tint: FY.accent)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -1761,7 +1858,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .fyCard(cornerRadius: 22)
+                    .fyGlassField(cornerRadius: 22)
                     Button { store.setSortByLatency(!store.sortByLatency) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.arrow.down").font(.system(size: 11))
@@ -1770,7 +1867,8 @@ struct ContentView: View {
                         }
                         .foregroundColor(store.sortByLatency ? FY.accent : FY.text)
                         .padding(.horizontal, 13).padding(.vertical, 10)
-                        .fyCard(cornerRadius: 22)
+                        .fyGlassButton(cornerRadius: 22,
+                                       tint: store.sortByLatency ? FY.accent : nil)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -1795,7 +1893,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.vertical, 6)
-                    .fyCard(cornerRadius: 28)
+                    .fyGlassStrong(cornerRadius: 28)
                 }
                 Text("延迟为最近一次测速结果 · 长按节点：测速 / 二维码 / 复制 / 删除")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
@@ -1837,21 +1935,15 @@ struct ContentView: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold)).foregroundColor(Color(red: 0.016, green: 0.188, blue: 0.122))
                         .frame(width: 24, height: 24)
-                        .background(LinearGradient(colors: [FY.accentSoft, FY.accent],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: Circle())
-                        .shadow(color: FY.accentDeep.opacity(0.55), radius: 7, y: 3)
+                        .fyGlassButton(cornerRadius: 12, tint: FY.accent, prominent: true)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 10)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
-                        .fill(LinearGradient(colors: [Color.white.opacity(0.20), Color.white.opacity(0.07),
-                                                      FY.accent.opacity(0.14)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
-                            .stroke(Color.white.opacity(0.32), lineWidth: 1))
+                        .fill(Color.white.opacity(0.04))
+                        .fyGlassButton(cornerRadius: 21, tint: FY.accent)
                 } else if !compact && !inGroup {
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
                         .fill(Color.white.opacity(0.045))
@@ -1861,7 +1953,7 @@ struct ContentView: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 21))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FYPressStyle())
         .contextMenu {
             Button { selectNode(node) } label: { Label("设为当前节点", systemImage: "checkmark") }
             if node.recognized {
@@ -1937,7 +2029,7 @@ struct ContentView: View {
                     } label: {
                         Text("查隧道状态").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.accent)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                     }
                     Button {
                         UIPasteboard.general.string = logs.plainText
@@ -1945,7 +2037,7 @@ struct ContentView: View {
                     } label: {
                         Text("复制日志").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.text)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.text)
                     }
                     Button {
                         logs.clear()
@@ -1953,7 +2045,7 @@ struct ContentView: View {
                     } label: {
                         Text("清空").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.bad)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.bad)
                     }
                 }
                 if logs.entries.isEmpty {
@@ -2084,7 +2176,7 @@ struct ContentView: View {
     }
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.4"
     }
 
     /// 上次账号刷新时间（session 落盘时刻），无记录不显示
@@ -2101,9 +2193,11 @@ struct ContentView: View {
     }
 
     private func groupCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        // 整组一整块真玻璃，行内透明——官方设置页的成组玻璃观感，
+        // 长列表只渲染几块玻璃不卡滚动
         VStack(spacing: 0) { content() }
             .padding(.vertical, 6)
-            .fyCard(cornerRadius: 28)
+            .fyGlassStrong(cornerRadius: 28)
     }
 
     private func iconBadge(_ icon: String, danger: Bool = false) -> some View {
@@ -2111,8 +2205,8 @@ struct ContentView: View {
             .font(.system(size: 16, weight: .semibold))
             .foregroundColor(danger ? FY.bad : FY.accent)
             .frame(width: 38, height: 38)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .fyGlassButton(cornerRadius: 12, tint: danger ? FY.bad : FY.accent,
+                           interactive: false)
     }
 
     private func iconRow(icon: String, title: String, sub: String,
@@ -2136,7 +2230,7 @@ struct ContentView: View {
             .padding(.horizontal, 16).padding(.vertical, 11)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FYPressStyle())
     }
 
     private func toggleRow(icon: String, title: String, sub: String,
@@ -2171,7 +2265,10 @@ struct ContentView: View {
                     else { store.addSubscription(t); newSub = ""; showToast("订阅已添加") }
                 }
                 .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.accent)
+                .padding(.horizontal, 13).padding(.vertical, 7)
+                .fyGlassButton(cornerRadius: 14, tint: FY.accent)
             }
+            .buttonStyle(FYPressStyle())
             ForEach(store.subscriptions, id: \.self) { sub in
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -2188,13 +2285,19 @@ struct ContentView: View {
                                 .font(.system(size: 13)).foregroundColor(FY.accent)
                         }
                     }
+                    .frame(width: 32, height: 32)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent)
+                    .buttonStyle(FYPressStyle())
                     .disabled(updatingSub != nil)
                     Button {
                         store.deleteSubscription(sub)
                         showToast("订阅已删除（已导入节点保留）")
                     } label: {
                         Image(systemName: "trash").font(.system(size: 13)).foregroundColor(FY.bad)
+                            .frame(width: 32, height: 32)
+                            .fyGlassButton(cornerRadius: 16, tint: FY.bad)
                     }
+                    .buttonStyle(FYPressStyle())
                 }
                 .padding(.vertical, 2)
             }
@@ -2329,6 +2432,9 @@ struct ImportView: View {
                 HStack {
                     Button("取消") { dismiss() }
                         .font(.system(size: 13)).foregroundColor(FY.muted)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .fyGlassButton(cornerRadius: 16)
+                        .buttonStyle(FYPressStyle())
                     Spacer()
                     Text("手动导入").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
@@ -2337,6 +2443,9 @@ struct ImportView: View {
                         dismiss()
                     }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.accent)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent)
+                    .buttonStyle(FYPressStyle())
                 }
                 Text("备用入口：粘贴节点链接（hysteria2://、vless://、trojan://、ss://）或订阅链接，一行一个；也可以扫码或相册识别。只保存在本机。")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
@@ -2348,8 +2457,9 @@ struct ImportView: View {
                             Text("扫码导入").font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 11)
-                        .fyCard().foregroundColor(FY.accent)
+                        .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                     }
+                    .buttonStyle(FYPressStyle())
                     PhotoQRButton { codes in
                         if codes.isEmpty {
                             hint = "这张图里没识别到二维码，换一张清晰的试试"
@@ -2368,16 +2478,16 @@ struct ImportView: View {
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 170)
                     .padding(8)
-                    .background(FY.panel, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(FY.line, lineWidth: 1))
+                    .fyGlassField(cornerRadius: 18)
                     .textInputAutocapitalization(.never).disableAutocorrection(true)
                 Button {
                     if let s = UIPasteboard.general.string { text = s }
                 } label: {
                     Text("从剪贴板粘贴").font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 11)
-                        .fyCard().foregroundColor(FY.accent)
+                        .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                 }
+                .buttonStyle(FYPressStyle())
                 Spacer()
             }
             .padding(14)
@@ -2410,7 +2520,7 @@ struct CorePickerView: View {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
                             .foregroundColor(FY.muted)
-                            .frame(width: 32, height: 32).fyCard(cornerRadius: 16)
+                            .frame(width: 32, height: 32).fyGlassButton(cornerRadius: 16)
                     }
                 }
                 .padding(.bottom, 6)
@@ -2452,9 +2562,11 @@ struct CorePickerView: View {
                                     .font(.system(size: 11)).foregroundColor(FY.muted)
                             }
                         }
-                        .padding(14).fyCard(cornerRadius: 22)
+                        .padding(14)
+                        .fyGlassButton(cornerRadius: 22,
+                                       tint: store.coreKind == kind ? FY.accent : nil)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FYPressStyle())
                 }
 
                 Text("扶摇的节点解析、分流规则与调度是自研统一层，内核可插拔；当前 sing-box 负责连接，mihomo 接入后可在同一节点列表里切换，订阅不用重拉。")

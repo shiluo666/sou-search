@@ -60,6 +60,9 @@ struct QRDisplayView: View {
                     Button("关闭") { dismiss() }
                         .font(.system(size: 13))
                         .foregroundColor(FY.muted)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .fyGlassButton(cornerRadius: 16)
+                        .buttonStyle(FYPressStyle())
                     Spacer()
                     Text("二维码").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
@@ -101,7 +104,7 @@ struct QRDisplayView: View {
                     Text(copied ? "已复制" : "复制链接")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .fyCard()
+                        .fyGlassButton(cornerRadius: 20)
                         .foregroundColor(FY.accent)
                 }
 
@@ -140,8 +143,9 @@ struct QRScannerView: View {
                             Button("取消") { dismiss() }
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(Color.black.opacity(0.45)).cornerRadius(999)
+                                .padding(.horizontal, 16).padding(.vertical, 9)
+                                .fyGlassButton(cornerRadius: 18)
+                                .buttonStyle(FYPressStyle())
                             Spacer()
                         }
                         Spacer()
@@ -192,12 +196,16 @@ struct QRScannerView: View {
                     }
                 }
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.black)
+                .foregroundColor(.white)
                 .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(Color.white).cornerRadius(999)
+                .fyGlassButton(cornerRadius: 20, tint: FY.accent, prominent: true)
+                .buttonStyle(FYPressStyle())
             }
             Button("取消") { dismiss() }
-                .font(.system(size: 13)).foregroundColor(.white.opacity(0.85))
+                .font(.system(size: 13)).foregroundColor(.white.opacity(0.9))
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .fyGlassButton(cornerRadius: 18)
+                .buttonStyle(FYPressStyle())
         }
         .padding(20)
     }
@@ -297,7 +305,7 @@ struct PhotoQRButton: View {
                 Text("相册识别").font(.system(size: 13, weight: .semibold))
             }
             .frame(maxWidth: .infinity).padding(.vertical, 12)
-            .fyCard()
+            .fyGlassButton(cornerRadius: 20)
             .foregroundColor(FY.accent)
         }
         .onChange(of: pickerItem) { item in

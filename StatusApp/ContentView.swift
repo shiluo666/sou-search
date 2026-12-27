@@ -345,18 +345,47 @@ struct QuotaBar: View {
 // MARK: - Views
 struct ContentView: View {
     @StateObject var store = Store()
+    @State private var tab = 0
+    // 6 个页签: 系统 TabView 超过 5 个会收进「更多」, 改液态玻璃底部栏并排
+    let tabs: [(String, String)] = [
+        ("总览", "gauge.with.dots.needle.50percent"),
+        ("节点", "point.3.connected.trianglepath.dotted"),
+        ("搜索", "magnifyingglass"),
+        ("网站", "server.rack"),
+        ("扶摇", "person.2.fill"),
+        ("接码", "simcard.fill"),
+    ]
     var body: some View {
-        TabView {
-            OverviewView(store: store)
-                .tabItem { Label("总览", systemImage: "gauge.with.dots.needle.50percent") }
-            NodesView(store: store)
-                .tabItem { Label("节点", systemImage: "point.3.connected.trianglepath.dotted") }
-            SearchView(store: store)
-                .tabItem { Label("搜索引擎", systemImage: "magnifyingglass") }
-            SitesView(store: store)
-                .tabItem { Label("网站", systemImage: "server.rack") }
-            FuyaoView()
-                .tabItem { Label("扶摇", systemImage: "person.2.fill") }
+        ZStack {
+            OverviewView(store: store).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
+            NodesView(store: store).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
+            SearchView(store: store).opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2)
+            SitesView(store: store).opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3)
+            FuyaoView().opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)
+            SlsmsView(active: tab == 5).opacity(tab == 5 ? 1 : 0).allowsHitTesting(tab == 5)
+        }
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { i, item in
+                    Button { tab = i } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: item.1).font(.system(size: 18))
+                            Text(item.0).font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundColor(tab == i ? blue : muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(tab == i ? blue.opacity(0.12) : Color.clear)
+                        .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(Color.white.opacity(0.72))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1))
+            .shadow(color: Color(red: 0.35, green: 0.43, blue: 0.63).opacity(0.18), radius: 12, y: 4)
+            .padding(.horizontal, 12).padding(.bottom, 4)
         }
         .tint(blue)
         .preferredColorScheme(.light)
@@ -2353,6 +2382,203 @@ struct BarkSettingsView: View {
     }
 }
 
-// build trigger v1.10.4 coupon tab
-// retrigger2
-// retrigger3
+// MARK: 接码专区（今日订单/收入/退款、待审核、待付款、上游、最近订单）
+// 数据走 /api/fuyao-admin/slsms: 复用扶摇管理会话签名, 接码管理密钥只在后端
+struct SlsmsData: Decodable {
+    struct Today: Decodable {
+        let orders: Int; let revenue: Double; let refunds: Double
+        let done: Int; let waiting: Int; let refunded: Int
+        let rechargeOrders: Int; let rechargePaid: Double
+    }
+    struct Total: Decodable { let orders: Int; let revenue: Double; let refunds: Double }
+    struct Order: Decodable, Identifiable {
+        let id: String; let kind: String; let label: String
+        let amount: Double; let state: String; let method: String?
+        let created: Double; let screenshotAt: Double?; let expiresAt: Double?
+    }
+    struct Price: Decodable { let name: String; let cost: Double; let count: Int }
+    struct Upstream: Decodable {
+        let ok: Bool; let down: Bool; let checkedAt: Double
+        let balance: Double?; let prices: [String: Price]
+    }
+    let ok: Bool; let now: Double; let today: Today; let total: Total
+    let pendingReview: [Order]; let pendingPayment: [Order]; let recent: [Order]
+    let upstream: Upstream
+}
+
+struct SlsmsView: View {
+    let active: Bool
+    @AppStorage("fuyaoToken") private var token = ""
+    @AppStorage("fuyaoSession") private var session = ""
+    @State private var data: SlsmsData?
+    @State private var errorText: String?
+    @State private var loading = false
+
+    func load() async {
+        guard !session.isEmpty || !token.isEmpty else {
+            errorText = "还没登录：先去扶摇页输入管理密码登录一次，再回来下拉刷新"
+            return
+        }
+        guard !loading else { return }
+        loading = true; defer { loading = false }
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? token : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)/slsms".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        guard let url = URL(string: "https://status.shiluo.net/api/fuyao-admin/slsms?t=\(t)&s=\(sig)") else { return }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+        req.setValue("StatusApp/1.10.5", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 {
+                errorText = "登录失效，去扶摇页重新输入管理密码"; session = ""; return
+            }
+            if let decoded = try? JSONDecoder().decode(SlsmsData.self, from: d), decoded.ok {
+                data = decoded; errorText = nil
+            } else if data == nil {
+                errorText = "接码数据加载失败（HTTP \(code)），下拉重试"
+            }
+        } catch {
+            if data == nil { errorText = "网络请求失败，下拉重试" }
+        }
+    }
+    func money(_ v: Double) -> String { String(format: "¥%.2f", v) }
+    func stateText(_ s: String) -> String {
+        ["waiting": "等待验证码", "done": "已收码", "refunded": "已退款",
+         "pending_payment": "待付款", "pending_review": "待审核", "paid": "已到账",
+         "rejected": "已拒绝", "cancelled": "已取消", "expired": "已过期"][s] ?? s
+    }
+    func stateColor(_ s: String) -> Color {
+        switch s {
+        case "done", "paid": return greenInk
+        case "pending_review": return Color.orange
+        case "waiting", "pending_payment": return blue
+        case "refunded", "rejected", "expired", "cancelled": return muted
+        default: return muted
+        }
+    }
+    func clock(_ ms: Double) -> String {
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+    func cell(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(value).font(.system(size: 19, weight: .bold)).foregroundColor(color).lineLimit(1)
+            Text(title).font(.system(size: 12)).foregroundColor(muted)
+        }.frame(maxWidth: .infinity)
+    }
+    @ViewBuilder func orderRow(_ o: SlsmsData.Order, showId: Bool = false) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(o.label + ((o.method == "alipay") ? " · 支付宝" : (o.method == "usdt-trc20" ? " · USDT" : "")))
+                    .font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                Text((showId ? o.id + " · " : "") + clock(o.created))
+                    .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+            }
+            Spacer()
+            Text(money(o.amount)).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+            Text(stateText(o.state)).font(.system(size: 12, weight: .semibold))
+                .foregroundColor(stateColor(o.state))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(stateColor(o.state).opacity(0.13)).clipShape(Capsule())
+        }.padding(.vertical, 7)
+    }
+    @ViewBuilder func orderCard(_ title: String, _ orders: [SlsmsData.Order], empty: String, showId: Bool = false) -> some View {
+        GlassCard {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                    Spacer()
+                    Text("\(orders.count) 笔").font(.system(size: 13)).foregroundColor(muted)
+                }.padding(.bottom, 4)
+                if orders.isEmpty {
+                    Text(empty).font(.system(size: 13)).foregroundColor(muted)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
+                } else {
+                    ForEach(Array(orders.enumerated()), id: \.element.id) { i, o in
+                        orderRow(o, showId: showId)
+                        if i < orders.count - 1 { Divider() }
+                    }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Background()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Layout.spacing) {
+                    PageHeader(title: "接码", allOK: data?.upstream.ok ?? false, hasData: data != nil)
+                    if let errorText {
+                        Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                    }
+                    if let d = data {
+                        GlassCard {
+                            VStack(spacing: 12) {
+                                HStack(spacing: 0) {
+                                    cell("今日订单", "\(d.today.orders)", blue)
+                                    cell("今日收入", money(d.today.revenue), greenInk)
+                                    cell("今日退款", money(d.today.refunds), Color.orange)
+                                }
+                                Divider()
+                                HStack(spacing: 0) {
+                                    cell("已收码", "\(d.today.done)", greenInk)
+                                    cell("等验证码", "\(d.today.waiting)", blue)
+                                    cell("充值到账", money(d.today.rechargePaid), purple)
+                                }
+                                Text("累计 \(d.total.orders) 单 · 收入 \(money(d.total.revenue)) · 退款 \(money(d.total.refunds))")
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                            }
+                        }
+                        if !d.pendingReview.isEmpty {
+                            orderCard("⚠️ 待审核（去 TG 确认到账）", d.pendingReview, empty: "", showId: true)
+                        }
+                        orderCard("待付款", d.pendingPayment, empty: "没有待付款订单", showId: true)
+                        GlassCard {
+                            VStack(spacing: 0) {
+                                HStack {
+                                    Text("上游 HeroSMS").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                    Spacer()
+                                    Dot(ok: d.upstream.ok && !d.upstream.down)
+                                    Text(d.upstream.down ? "故障中" : (d.upstream.ok ? "正常" : "无数据"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(d.upstream.ok && !d.upstream.down ? greenInk : .red)
+                                }.padding(.bottom, 6)
+                                HStack(spacing: 0) {
+                                    cell("上游余额", d.upstream.balance.map { String(format: "$%.2f", $0) } ?? "—", blue)
+                                    cell("约人民币", d.upstream.balance.map { "¥\(Int(($0 * 7.1).rounded()))" } ?? "—", muted)
+                                }.padding(.bottom, 6)
+                                ForEach(["tg", "go", "x", "ai", "wa"], id: \.self) { k in
+                                    if let p = d.upstream.prices[k] {
+                                        HStack {
+                                            Text(p.name).font(.system(size: 14)).foregroundColor(ink)
+                                            Spacer()
+                                            Text(String(format: "成本 $%.3f", p.cost))
+                                                .font(.system(size: 13)).foregroundColor(muted)
+                                            Text("库存 \(p.count)").font(.system(size: 13)).foregroundColor(muted)
+                                                .frame(width: 110, alignment: .trailing)
+                                        }.padding(.vertical, 5)
+                                        if k != "wa" { Divider() }
+                                    }
+                                }
+                            }
+                        }
+                        orderCard("最近订单", d.recent, empty: "还没有订单")
+                        Text("更新于 \(clock(d.now)) · 下拉刷新")
+                            .font(.system(size: 12)).foregroundColor(muted)
+                    } else if errorText == nil {
+                        Text("加载中…").foregroundColor(muted)
+                    }
+                }.padding(.horizontal, Layout.page).padding(.vertical, Layout.page)
+            }.refreshable { await load() }
+        }
+        .task { if active { await load() } }
+        .onChange(of: active) { _, isActive in
+            if isActive { Task { await load() } }
+        }
+    }
+}
+
+// build trigger v1.10.5 slsms tab

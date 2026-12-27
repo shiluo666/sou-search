@@ -36,7 +36,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.8"),
+            URLQueryItem(name: "v", value: "1.0.9"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -51,7 +51,7 @@ enum TunnelBeacon {
             URLQueryItem(name: "src", value: "fuyao-diag"),
             URLQueryItem(name: "stage", value: stage),
             URLQueryItem(name: "b", value: bundle),
-            URLQueryItem(name: "v", value: "1.0.8"),
+            URLQueryItem(name: "v", value: "1.0.9"),
         ]
         guard let url = comps.url else { return }
         var req = URLRequest(url: url, timeoutInterval: 3)
@@ -171,7 +171,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 阶段2直连配置：tun 入站 + direct 出站，无任何节点凭据（同扶摇 tun 参数）
     static let directConfig = """
     {"log":{"level":"warn","timestamp":true},
-     "dns":{"servers":[{"type":"udp","tag":"dns-bootstrap","server":"223.5.5.5","detour":"direct"},{"type":"local","tag":"dns-local"}],"final":"dns-bootstrap","strategy":"prefer_ipv4"},
+     "dns":{"servers":[{"type":"udp","tag":"dns-bootstrap","server":"223.5.5.5"}],"final":"dns-bootstrap","strategy":"prefer_ipv4"},
      "inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"mtu":1280,"auto_route":true,"stack":"mixed"}],
      "outbounds":[{"type":"direct","tag":"direct"}],
      "route":{"auto_detect_interface":true,"default_domain_resolver":"dns-bootstrap","rules":[{"action":"sniff"},{"protocol":"dns","action":"hijack-dns"}],"final":"direct"},

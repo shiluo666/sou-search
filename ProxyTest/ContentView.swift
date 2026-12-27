@@ -72,7 +72,7 @@ struct FYGlass: ViewModifier {
     private func lightGlass(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(
+            .background {
                 ZStack {
                     // 透光底：上亮下透，让后面的光晕色透进来
                     LinearGradient(colors: [Color.white.opacity(0.13),
@@ -86,8 +86,9 @@ struct FYGlass: ViewModifier {
                     LinearGradient(colors: [Color.clear, Color.white.opacity(0.07), Color.clear],
                                    startPoint: UnitPoint(x: 0.1, y: 0),
                                    endPoint: UnitPoint(x: 0.75, y: 1))
-                },
-                in: shape)
+                }
+                .clipShape(shape)
+            }
             .overlay(shape.stroke(
                 LinearGradient(colors: [Color.white.opacity(0.50), Color.white.opacity(0.12),
                                         Color.white.opacity(0.24)],

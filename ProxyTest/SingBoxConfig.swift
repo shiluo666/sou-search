@@ -10,6 +10,25 @@ enum SingBoxConfig {
             "auto_detect_interface": true,
             "default_domain_resolver": "dns-bootstrap",
         ]
+        // 国内主要域名兜底：规则集还没下载/下载失败时抖音微信等也直连
+        // （2026-12-27 真机：rule 模式只有 .cn 直连，抖音 douyin.com 被送去
+        // 日本节点刷不出来）。与 geosite-cn 并行，互不依赖。
+        let cnFallback = [".cn", "douyin.com", "snssdk.com", "byteimg.com",
+            "bytedance.com", "toutiao.com", "qq.com", "weixin.qq.com",
+            "taobao.com", "tmall.com", "alicdn.com", "jd.com", "bilibili.com",
+            "bilivideo.com", "163.com", "126.net", "baidu.com", "zhihu.com",
+            "xiaohongshu.com", "kuaishou.com", "pinduoduo.com", "alipay.com",
+            "amap.com", "weibo.com", "sina.com.cn", "sohu.com", "iqiyi.com",
+            "youku.com", "music.126.net", "douyinvod.com", "zjcdn.com"]
+        var dns: [String: Any] = [
+            "servers": [
+                ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
+                ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5"],
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4",
+        ]
+        var cacheEnabled = false
         switch mode {
         case "direct":
             route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
@@ -17,25 +36,37 @@ enum SingBoxConfig {
         case "global":
             route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "proxy"
-        default: // rule：国内域名/IP 直连，其余走节点（不塞大规则集，用内置 geoip/geosite 需远程规则集，这里用简单规则）
+        default: // rule：geosite-cn/geoip-cn + 兜底域名直连，其余走节点
+            // 规则集 SagerNet 官方 .srs 经 jsdelivr（国内可达），直连下载；
+            // cache_file 开启后下载一次缓存复用。首次下载失败 sing-box 会
+            // 中止启动，故 download_detour 用 direct + jsdelivr 降风险，
+            // 兜底域名保证规则集内容为空/过期时抖音等仍直连。
+            route["rule_set"] = [
+                ["type": "remote", "tag": "geosite-cn", "format": "binary",
+                 "url": "https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs",
+                 "download_detour": "direct", "update_interval": "7d"],
+                ["type": "remote", "tag": "geoip-cn", "format": "binary",
+                 "url": "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs",
+                 "download_detour": "direct", "update_interval": "7d"],
+            ]
             route["rules"] = [
                 ["action": "sniff"],
                 ["protocol": "dns", "action": "hijack-dns"],
-                ["ip_is_private": true, "outbound": "direct"],
-                ["domain_suffix": [".cn"], "outbound": "direct"],
+                ["ip_is_private": true, "action": "route", "outbound": "direct"],
+                ["domain_suffix": cnFallback, "action": "route", "outbound": "direct"],
+                ["rule_set": ["geosite-cn"], "action": "route", "outbound": "direct"],
+                ["rule_set": ["geoip-cn"], "action": "route", "outbound": "direct"],
             ]
             route["final"] = "proxy"
+            dns["rules"] = [
+                ["domain_suffix": cnFallback, "action": "route", "server": "dns-bootstrap"],
+                ["rule_set": ["geosite-cn"], "action": "route", "server": "dns-bootstrap"],
+            ]
+            cacheEnabled = true
         }
         let config: [String: Any] = [
             "log": ["level": "warn", "timestamp": true],
-            "dns": [
-                "servers": [
-                    ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
-                    ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5"],
-                ],
-                "final": "dns-remote",
-                "strategy": "prefer_ipv4",
-            ],
+            "dns": dns,
             "inbounds": [[
                 "type": "tun", "tag": "tun-in",
                 "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
@@ -48,7 +79,7 @@ enum SingBoxConfig {
                 ["type": "direct", "tag": "direct"],
             ],
             "route": route,
-            "experimental": ["cache_file": ["enabled": false]],
+            "experimental": ["cache_file": ["enabled": cacheEnabled]],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: config),
               let s = String(data: data, encoding: .utf8) else { return nil }

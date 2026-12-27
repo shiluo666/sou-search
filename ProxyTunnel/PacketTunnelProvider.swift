@@ -270,68 +270,22 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
     }
 
     func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
-        // 用 getifaddrs 枚举真实接口（地址/flags），不要给内核 flags=0、无地址的假接口，
-        // 否则 auto_detect_interface 会选中一个看似 down 的接口导致出站绑定失败。
-        var byName: [String: LibboxNetworkInterface] = [:]
-        var addrs: [String: [String]] = [:]
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
-            defer { freeifaddrs(ifaddr) }
-            var ptr: UnsafeMutablePointer<ifaddrs>? = first
-            while let cur = ptr {
-                defer { ptr = cur.pointee.ifa_next }
-                let name = String(cString: cur.pointee.ifa_name)
-                if name.hasPrefix("utun") || name.hasPrefix("ipsec") { continue }
-                let flags = Int32(cur.pointee.ifa_flags)
-                if flags & Int32(IFF_UP) == 0 { continue }
-                if byName[name] == nil {
-                    let item = LibboxNetworkInterface()
-                    item.name = name
-                    item.index = Int32(if_nametoindex(name))
-                    item.mtu = 1500
-                    item.flags = flags
-                    if name.hasPrefix("en") { item.type = 1 }
-                    else if name.hasPrefix("pdp_ip") { item.type = 2 }
-                    else if name == "lo0" { item.type = 0 }
-                    else { item.type = 3 }
-                    item.metered = name.hasPrefix("pdp_ip")
-                    byName[name] = item
-                }
-                guard let sa = cur.pointee.ifa_addr else { continue }
-                let family = sa.pointee.sa_family
-                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                let len = family == UInt8(AF_INET6) ? socklen_t(MemoryLayout<sockaddr_in6>.size)
-                                                   : socklen_t(MemoryLayout<sockaddr_in>.size)
-                if getnameinfo(sa, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                    var addr = String(cString: host)
-                    if let pct = addr.firstIndex(of: "%") { addr = String(addr[..<pct]) }
-                    let prefix = family == UInt8(AF_INET6) ? 64 : 24
-                    addrs[name, default: []].append("\(addr)/\(prefix)")
-                }
-            }
-        }
         var interfaces: [LibboxNetworkInterface] = []
-        for (name, item) in byName {
-            item.addresses = StringArrayIterator(addrs[name] ?? [])
-            interfaces.append(item)
-        }
-        if interfaces.isEmpty {
-            // 兜底：用 NWPathMonitor 的可用接口，flags 给 UP|RUNNING
-            if let path = nwMonitor?.currentPath, path.status != .unsatisfied {
-                for iface in path.availableInterfaces where !iface.name.hasPrefix("utun") {
-                    let item = LibboxNetworkInterface()
-                    item.index = Int32(iface.index); item.mtu = 1500; item.name = iface.name
-                    item.flags = Int32(IFF_UP | IFF_RUNNING)
-                    switch iface.type {
-                    case .wifi: item.type = 1
-                    case .cellular: item.type = 2
-                    case .wiredEthernet: item.type = 3
-                    default: item.type = 0
-                    }
-                    item.metered = path.isExpensive
-                    item.addresses = StringArrayIterator([])
-                    interfaces.append(item)
+        if let path = nwMonitor?.currentPath, path.status != .unsatisfied {
+            for iface in path.availableInterfaces where !iface.name.hasPrefix("utun") {
+                let item = LibboxNetworkInterface()
+                item.index = Int32(iface.index)
+                item.mtu = 1500
+                item.name = iface.name
+                item.flags = 65 // IFF_UP | IFF_RUNNING，不要给内核 flags=0 的假接口
+                switch iface.type {
+                case .wifi: item.type = 1
+                case .cellular: item.type = 2
+                case .wiredEthernet: item.type = 3
+                default: item.type = 0
                 }
+                item.metered = path.isExpensive
+                interfaces.append(item)
             }
         }
         return NetworkInterfaceIterator(interfaces)
@@ -440,15 +394,3 @@ final class NetworkInterfaceIterator: NSObject, LibboxNetworkInterfaceIteratorPr
 }
 
 
-final class StringArrayIterator: NSObject, LibboxStringIteratorProtocol {
-    private let items: [String]
-    private var index = 0
-    init(_ items: [String]) { self.items = items }
-    func hasNext() -> Bool { index < items.count }
-    func len() -> Int32 { Int32(items.count) }
-    func next() -> String {
-        guard index < items.count else { return "" }
-        defer { index += 1 }
-        return items[index]
-    }
-}

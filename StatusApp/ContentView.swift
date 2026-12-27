@@ -4,16 +4,16 @@ import CryptoKit
 import CommonCrypto
 
 // MARK: - Models
-struct Traffic: Decodable { struct Node: Decodable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node?; let nextin: Node? }
-struct Sys: Decodable {
+struct Traffic: Codable { struct Node: Codable { let tx: Double; let rx: Double }; let qr: Node?; let sub: Node?; let nextin: Node? }
+struct Sys: Codable {
     let cpu_pct: Double; let cpu_cores: Int; let load: [Double]
     let mem_used: Double; let mem_total: Double; let disk_used: Double; let disk_total: Double
     let uptime_sec: Double; let net_rx_total: Double; let net_tx_total: Double
     let net_rx_rate: Double; let net_tx_rate: Double
-    struct Services: Decodable { let hysteria: Bool; let nginx: Bool }
+    struct Services: Codable { let hysteria: Bool; let nginx: Bool }
     let services: Services
 }
-struct JpSys: Decodable {
+struct JpSys: Codable {
     let cpu_pct: Double; let cpu_cores: Int
     let mem_used: Double; let mem_total: Double
     let disk_used: Double; let disk_total: Double
@@ -22,8 +22,8 @@ struct JpSys: Decodable {
     let month_used_bytes: Double; let quota_bytes: Double
     let relay_ok: Bool
 }
-struct Sites: Decodable {
-    struct Site: Decodable, Identifiable {
+struct Sites: Codable {
+    struct Site: Codable, Identifiable {
         var id: String { name }
         let name: String; let url: String?; let ok: Bool; let code: Int?; let ms: Int
         let fails: Int?; let uptime24: Double?
@@ -85,6 +85,8 @@ final class Store: ObservableObject {
     @Published var sites: Sites?
     @Published var tasks: Tasks?
     @Published var lastOK: Date?
+    @Published var loadFailed = false
+    private var refreshing = false
     @Published var msHistory: [String: [Double]] = [:]
     private var timer: Timer?
     @Published var liveOn = false
@@ -103,6 +105,21 @@ final class Store: ObservableObject {
     private var lastProbe: Date?
     private var activity: Activity<StatusAttributes>?
 
+    init() {
+        // 上次数据缓存: 重开先显示旧数据, 不再全屏连接中
+        let d = UserDefaults.standard
+        if let v = d.data(forKey: "cache-traffic") { traffic = try? JSONDecoder().decode(Traffic.self, from: v) }
+        if let v = d.data(forKey: "cache-sys") { sys = try? JSONDecoder().decode(Sys.self, from: v) }
+        if let v = d.data(forKey: "cache-jp") { jp = try? JSONDecoder().decode(JpSys.self, from: v) }
+        if let v = d.data(forKey: "cache-sites") { sites = try? JSONDecoder().decode(Sites.self, from: v) }
+        if traffic != nil || sys != nil { lastOK = d.object(forKey: "cache-at") as? Date }
+    }
+    func cache<T: Encodable>(_ key: String, _ v: T) {
+        if let data = try? JSONEncoder().encode(v) {
+            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.set(Date(), forKey: "cache-at")
+        }
+    }
     var nodeTotal: Double {
         let q = traffic?.qr, s = traffic?.sub, nx = traffic?.nextin
         return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0) + (nx?.tx ?? 0) + (nx?.rx ?? 0)
@@ -153,57 +170,62 @@ final class Store: ObservableObject {
         }
         refresh()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
     func refresh() {
-        Task {
-            async let t: Traffic? = Self.get("traffic")
-            async let s: Sys? = Self.get("sys")
-            async let si: Sites? = Self.get("sites")
-            async let ta: Tasks? = Self.get("tasks")
-            async let so: SouStats? = Self.get("sou")
-            async let j: JpSys? = Self.getURL("https://jp.shiluo.net/jp-sys")
-            let (tv, sv, siv, tav, sov, jv) = await (t, s, si, ta, so, j)
-            if let sov { sou = sov }
-            if let tv { traffic = tv }
-            if let sv { sys = sv }
-            if let jv { jp = jv }
-            if let siv {
-                sites = siv
-                for site in siv.sites {
-                    msHistory[site.name] = Array(((msHistory[site.name] ?? []) + [Double(site.ms)]).suffix(20))
+        // 防叠加: 上一轮没回来不发新一轮, 慢网络下不再几十个请求互相堵死
+        guard !refreshing else { return }
+        refreshing = true
+        var pending = 6
+        var anyOK = false
+        func done(_ ok: Bool) {
+            if ok { anyOK = true }
+            pending -= 1
+            if pending <= 0 {
+                refreshing = false
+                loadFailed = !anyOK
+                if anyOK { lastOK = Date() }
+                if sys != nil || jp != nil {
+                    let rate = (sys?.net_rx_rate ?? 0) + (sys?.net_tx_rate ?? 0)
+                        + (jp?.net_rx_rate ?? 0) + (jp?.net_tx_rate ?? 0)
+                    rateHistory = Array((rateHistory + [rate]).suffix(60))
+                }
+                if liveOn, let activity {
+                    Task { await activity.update(.init(state: currentState(), staleDate: Date().addingTimeInterval(600))) }
                 }
             }
-            if let tav { tasks = tav }
-            if sys != nil || jp != nil {
-                let rate = (sys?.net_rx_rate ?? 0) + (sys?.net_tx_rate ?? 0)
-                    + (jp?.net_rx_rate ?? 0) + (jp?.net_tx_rate ?? 0)
-                rateHistory = Array((rateHistory + [rate]).suffix(60))
-            }
-            if tv != nil || sv != nil { lastOK = Date() }
-            if lastProbe == nil || Date().timeIntervalSince(lastProbe!) > 15 {
-                lastProbe = Date()
+        }
+        // 各接口独立回填: 哪个先回来先显示, 不被最慢的拖住
+        Task { let v: Traffic? = await Self.get("traffic"); if let v { traffic = v; cache("cache-traffic", v) }; done(v != nil) }
+        Task { let v: Sys? = await Self.get("sys"); if let v { sys = v; cache("cache-sys", v) }; done(v != nil) }
+        Task { let v: Sites? = await Self.get("sites")
+            if let v { sites = v; cache("cache-sites", v)
+                for site in v.sites { msHistory[site.name] = Array(((msHistory[site.name] ?? []) + [Double(site.ms)]).suffix(20)) } }
+            done(v != nil) }
+        Task { let v: Tasks? = await Self.get("tasks"); if let v { tasks = v }; done(false) }
+        Task { let v: SouStats? = await Self.get("sou"); if let v { sou = v }; done(false) }
+        Task { let v: JpSys? = await Self.getURL("https://jp.shiluo.net/jp-sys"); if let v { jp = v; cache("cache-jp", v) }; done(v != nil) }
+        // 次要数据单独跑, 不堵主数据
+        if lastProbe == nil || Date().timeIntervalSince(lastProbe!) > 15 {
+            lastProbe = Date()
+            Task {
                 async let pj = Self.probeEntry("https://jp.shiluo.net/")
                 async let pu = Self.probeEntry("https://sou.shiluo.net/")
-                let (pjv, puv) = await (pj, pu)
-                if let pjv { probeJp = pjv }
-                if let puv { probeUs = puv }
-            }
-            if lastMachines == nil || Date().timeIntervalSince(lastMachines!) > 15 {
-                lastMachines = Date()
-                if let m: Machines = await Self.get("machines") { machines = m }
-            }
-            if lastBot == nil || Date().timeIntervalSince(lastBot!) > 30 {
-                lastBot = Date()
-                if let b: BotStats = await Self.getURL(Self.botStatsURL()) { bot = b }
-            }
-            if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st }
-            if liveOn, let activity {
-                await activity.update(.init(state: currentState(), staleDate: Date().addingTimeInterval(600)))
+                if let v = await pj { probeJp = v }
+                if let v = await pu { probeUs = v }
             }
         }
+        if lastMachines == nil || Date().timeIntervalSince(lastMachines!) > 15 {
+            lastMachines = Date()
+            Task { if let m: Machines = await Self.get("machines") { machines = m } }
+        }
+        if lastBot == nil || Date().timeIntervalSince(lastBot!) > 30 {
+            lastBot = Date()
+            Task { if let b: BotStats = await Self.getURL(Self.botStatsURL()) { bot = b } }
+        }
+        Task { if let st: Stress = await Self.stressCall("status", intensity: nil) { stress = st } }
     }
     static func stressKey() -> String {
         let bytes: [UInt8] = [63, 98, 62, 104, 104, 62, 60, 109, 106, 104, 107, 63, 59, 105, 105, 110, 60, 99, 98, 105, 108, 111, 56, 106, 108, 60, 104, 57, 106, 107, 104, 109, 107, 59, 109, 60, 63, 59, 107, 57, 104, 104, 110, 108, 63, 106, 63, 106]
@@ -221,7 +243,7 @@ final class Store: ObservableObject {
         let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(action)\(i)".utf8), using: key)
             .map { String(format: "%02x", $0) }.joined()
         guard let url = URL(string: "https://status.shiluo.net/api/stress?a=\(action)&i=\(i)&t=\(t)&s=\(sig)") else { return nil }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 8
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 6
         guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
         return try? JSONDecoder().decode(Stress.self, from: data)
     }
@@ -259,7 +281,7 @@ final class Store: ObservableObject {
     }
     static func getURL<T: Decodable>(_ urlString: String) async -> T? {
         guard let url = URL(string: urlString) else { return nil }
-        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 8
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 6
         guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
@@ -381,7 +403,7 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(Color.white.opacity(0.72))
+            .background(Color.white.opacity(0.94))
             .clipShape(Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1))
             .shadow(color: Color(red: 0.35, green: 0.43, blue: 0.63).opacity(0.18), radius: 12, y: 4)
@@ -473,10 +495,10 @@ struct OverviewView: View {
                         }
                     }
                     BarkSettingsView()
-                    Text(store.lastOK.map { "实时更新 · 每1秒 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接…")
+                    Text(store.loadFailed ? "连接失败 · 正在重试（检查VPN/网络）" : (store.lastOK.map { "实时更新 · 上次 \(timeText($0.timeIntervalSince1970))" } ?? "正在连接…"))
                         .font(.system(size: 13)).foregroundColor(muted).frame(maxWidth: .infinity)
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { store.refresh() }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -635,7 +657,7 @@ struct TrafficDashboardView: View {
                     Text("实时更新 · 每1秒").font(.system(size: 13)).foregroundColor(muted)
                         .frame(maxWidth: .infinity)
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { store.refresh() }
         }
         .navigationTitle("流量大屏")
@@ -800,7 +822,7 @@ struct NodesView: View {
                     machinesCard
                     stressCard
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { store.refresh() }
         }
     }
@@ -987,7 +1009,7 @@ struct SearchView: View {
                         }
                     }
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { store.refresh() }
         }
     }
@@ -1093,7 +1115,7 @@ struct SitesView: View {
                         }
                     }
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { store.refresh() }
         }
     }
@@ -1320,7 +1342,7 @@ struct FuyaoView: View {
                     }
                     }
                 }.padding(.horizontal, Layout.page)
-                .padding(.vertical, Layout.page)
+                .padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { await load() }
         }
         .task { await load() }
@@ -2658,7 +2680,7 @@ struct SlsmsView: View {
                     } else if errorText == nil {
                         Text("加载中…").foregroundColor(muted)
                     }
-                }.padding(.horizontal, Layout.page).padding(.vertical, Layout.page)
+                }.padding(.horizontal, Layout.page).padding(.top, Layout.page).padding(.bottom, 96)
             }.refreshable { await load() }
         }
         .confirmationDialog(

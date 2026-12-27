@@ -1,0 +1,54 @@
+name: Build FuyaoDiag IPA
+on:
+  push:
+    branches: [fuyao-diag]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare app icon sizes
+        run: |
+          base64 -D -i proxy-icons-icon-1024.png.b64 -o ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          sips -z 180 180 ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-180.png
+          sips -z 120 120 ProxyTest/Assets.xcassets/AppIcon.appiconset/icon-120.png
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project ProxyTest.xcodeproj -scheme ProxyTest -configuration Release -sdk iphoneos -derivedDataPath build-diag CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          ls -R build-diag/Build/Products/Release-iphoneos/ProxyTest.app/PlugIns
+          ls -lh build-diag/Build/Products/Release-iphoneos/ProxyTest.app/PlugIns/ProxyTunnel.appex/ProxyTunnel
+      - name: Embed entitlements via ad-hoc signing
+        run: |
+          APP=build-diag/Build/Products/Release-iphoneos/ProxyTest.app
+          cp ProxyTest/ProxyTest.entitlements "$APP/ProxyTest.entitlements"
+          cp ProxyTunnel/ProxyTunnel.entitlements "$APP/PlugIns/ProxyTunnel.appex/ProxyTunnel.entitlements"
+          codesign --force --sign - --timestamp=none --entitlements ProxyTunnel/ProxyTunnel.entitlements "$APP/PlugIns/ProxyTunnel.appex"
+          codesign --force --sign - --timestamp=none --entitlements ProxyTest/ProxyTest.entitlements "$APP"
+          echo "=== app entitlements ==="
+          codesign -d --entitlements :- "$APP"
+          echo "=== appex entitlements ==="
+          codesign -d --entitlements :- "$APP/PlugIns/ProxyTunnel.appex"
+      - name: Package IPA
+        run: |
+          mkdir -p PayloadDiag/Payload
+          cp -R build-diag/Build/Products/Release-iphoneos/ProxyTest.app PayloadDiag/Payload/
+          cd PayloadDiag && zip -r ../FuyaoDiag.ipa Payload && cd ..
+          ls -lh FuyaoDiag.ipa
+          unzip -l FuyaoDiag.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FuyaoDiag-ipa-${{ matrix.os }}
+          path: FuyaoDiag.ipa
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fuyao-diag-v106
+          name: 扶摇诊断 v1.0.6 build7 (三阶段定位)
+          files: FuyaoDiag.ipa

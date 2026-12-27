@@ -1153,6 +1153,7 @@ struct FuyaoView: View {
     @State private var tokenInput = ""
     @State private var passwordInput = ""
     @State private var segment = 0  // 0账户 1代理 2优惠码
+    @State private var accountSub = 0  // 账户二级: 0充值审核 1用户列表
     @State private var data: FuyaoData?
     @State private var errorText: String?
     @State private var search = ""
@@ -1314,7 +1315,13 @@ struct FuyaoView: View {
                     if let errorText {
                         Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
                     }
-                    if data != nil {
+                    Picker("账户二级菜单", selection: $accountSub) {
+                        Text("充值审核").tag(0)
+                        Text("用户列表").tag(1)
+                    }.pickerStyle(.segmented)
+                    if accountSub == 0 {
+                        FuyaoPayView(session: session, legacyToken: token)
+                    } else if data != nil {
                         TextField("搜索邮箱 / 渠道备注", text: $search)
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled()
@@ -1433,6 +1440,211 @@ struct FuyaoView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(blue.opacity(0.12)).clipShape(Capsule())
             .disabled(busy)
+    }
+}
+
+// MARK: 扶摇充值审核（账户二级菜单）
+struct FuyaoPayData: Decodable {
+    struct Order: Decodable, Identifiable {
+        let id: String; let email: String; let amount: Double; let state: String
+        let created: Double; let screenshotAt: Double?; let expiresAt: Double?; let hasProof: Bool?
+    }
+    let ok: Bool; let orders: [Order]
+}
+struct FuyaoPayView: View {
+    let session: String
+    let legacyToken: String
+    @State private var orders: [FuyaoPayData.Order]?
+    @State private var errorText: String?
+    @State private var busyId: String?
+    @State private var actionText: String?
+    @State private var confirmTarget: FuyaoPayData.Order?
+    @State private var confirmAction = "confirm"
+    @State private var proofOrder: FuyaoPayData.Order?
+
+    func signed(_ path: String, _ canon: String, _ query: String) -> URL? {
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? legacyToken : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(path)\(canon)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        let q = query.isEmpty ? "" : "\(query)&"
+        return URL(string: "https://status.shiluo.net/api/fuyao-admin\(path)?\(q)t=\(t)&s=\(sig)")
+    }
+    func proofURL(_ id: String) -> URL? { signed("/fuyao-pay-proof", "id=\(id)", "id=\(id)") }
+    func money(_ v: Double) -> String { String(format: "¥%.2f", v) }
+    func clock(_ ms: Double) -> String {
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+    func load() async {
+        guard !session.isEmpty || !legacyToken.isEmpty else {
+            errorText = "还没登录：先输入管理密码登录一次"; return
+        }
+        guard let url = signed("/fuyao-pay", "", "") else { return }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+        req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let decoded = try? JSONDecoder().decode(FuyaoPayData.self, from: d), decoded.ok {
+                orders = decoded.orders; errorText = nil
+            } else if orders == nil {
+                errorText = code == 401 ? "登录失效，重新输入管理密码" : "充值审核加载失败（HTTP \(code)），下拉重试"
+            }
+        } catch {
+            if orders == nil { errorText = "网络请求失败，下拉重试" }
+        }
+    }
+    func doAction(_ order: FuyaoPayData.Order, _ action: String) {
+        guard busyId == nil,
+              let url = signed("/fuyao-pay-action", "action=\(action)&id=\(order.id)", "action=\(action)&id=\(order.id)")
+        else { return }
+        busyId = order.id; actionText = nil
+        Task {
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
+            struct R: Decodable { let ok: Bool; let message: String? }
+            do {
+                let (d, _) = try await URLSession.shared.data(for: req)
+                if let r = try? JSONDecoder().decode(R.self, from: d) {
+                    actionText = r.message ?? (r.ok ? "处理完成" : "处理失败")
+                } else { actionText = "处理结果解析失败，下拉刷新核对" }
+            } catch { actionText = "网络失败，下拉刷新核对订单状态" }
+            busyId = nil
+            await load()
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Layout.spacing) {
+            if let actionText {
+                Text(actionText).font(.system(size: 13, weight: .semibold)).foregroundColor(greenInk)
+            }
+            if let errorText {
+                Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+            }
+            GlassCard {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("⚠️ 充值待审核").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Spacer()
+                        Text("\(orders?.filter { $0.state == "pending_review" }.count ?? 0) 笔")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    }.padding(.bottom, 4)
+                    if let orders {
+                        let review = orders.filter { $0.state == "pending_review" }
+                        let waiting = orders.filter { $0.state != "pending_review" }
+                        if review.isEmpty && waiting.isEmpty {
+                            Text("没有待审核的充值订单").font(.system(size: 13)).foregroundColor(muted)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
+                        }
+                        ForEach(Array(review.enumerated()), id: \.element.id) { i, o in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(o.email).font(.system(size: 14, weight: .semibold)).foregroundColor(ink).lineLimit(1)
+                                        Text("\(o.id) · \(clock(o.screenshotAt ?? o.created))")
+                                            .font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(money(o.amount)).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                                    Text("待审核").font(.system(size: 12, weight: .semibold)).foregroundColor(.orange)
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Color.orange.opacity(0.13)).clipShape(Capsule())
+                                }
+                                if o.hasProof == false {
+                                    Text("无截图").font(.system(size: 13)).foregroundColor(muted)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 18)
+                                        .background(Color.black.opacity(0.05))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                } else {
+                                    Button { proofOrder = o } label: {
+                                        AsyncImage(url: proofURL(o.id)) { phase in
+                                            if let img = phase.image {
+                                                img.resizable().scaledToFit().frame(maxHeight: 220)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            } else if phase.error != nil {
+                                                Text("截图加载失败，点重试").font(.system(size: 13)).foregroundColor(muted)
+                                                    .frame(maxWidth: .infinity).padding(.vertical, 18)
+                                                    .background(Color.black.opacity(0.05))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            } else {
+                                                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 18)
+                                            }
+                                        }
+                                    }.buttonStyle(.plain)
+                                }
+                                Text(o.hasProof == false ? "这单没有付款截图，核对到账记录后再放行" : "点截图看大图，核对金额和备注订单号后再放行")
+                                    .font(.system(size: 12)).foregroundColor(muted)
+                                HStack(spacing: 10) {
+                                    Button { confirmAction = "confirm"; confirmTarget = o } label: {
+                                        Text(busyId == o.id ? "处理中…" : "确认到账 \(money(o.amount))")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    }.buttonStyle(.borderedProminent).tint(greenInk).disabled(busyId != nil)
+                                    Button { confirmAction = "reject"; confirmTarget = o } label: {
+                                        Text("未到账/拒绝").font(.system(size: 15, weight: .semibold))
+                                            .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    }.buttonStyle(.bordered).tint(.red).disabled(busyId != nil)
+                                }
+                            }.padding(.vertical, 8)
+                            if i < review.count - 1 { Divider() }
+                        }
+                        if !waiting.isEmpty {
+                            Divider().padding(.vertical, 4)
+                            Text("待付款（未传截图）\(waiting.count) 笔").font(.system(size: 13, weight: .semibold)).foregroundColor(muted)
+                            ForEach(waiting) { o in
+                                HStack {
+                                    Text("\(o.email) · \(o.id)").font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                                    Spacer()
+                                    Text(money(o.amount)).font(.system(size: 12)).foregroundColor(muted)
+                                }.padding(.vertical, 4)
+                            }
+                        }
+                    } else if errorText == nil {
+                        Text("加载中…").foregroundColor(muted).padding(.vertical, 7)
+                    }
+                }
+            }
+        }
+        .task { await load() }
+        .confirmationDialog(
+            confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
+            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let o = confirmTarget {
+                Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : "确认拒绝",
+                       role: confirmAction == "confirm" ? nil : .destructive) {
+                    let target = o; let act = confirmAction; confirmTarget = nil
+                    doAction(target, act)
+                }
+            }
+            Button("取消", role: .cancel) { confirmTarget = nil }
+        } message: {
+            if let o = confirmTarget {
+                Text("订单 \(o.id) · \(o.email) · \(money(o.amount))。\(confirmAction == "confirm" ? "放行后余额直接加到扶摇账号，同一单不会重复加。" : "拒绝后这单作废。")")
+            }
+        }
+        .sheet(item: $proofOrder) { o in
+            NavigationStack {
+                ScrollView([.vertical, .horizontal]) {
+                    AsyncImage(url: proofURL(o.id)) { phase in
+                        if let img = phase.image {
+                            img.resizable().scaledToFit()
+                        } else if phase.error != nil {
+                            Text("截图加载失败，关闭后重试").foregroundColor(muted).padding()
+                        } else { ProgressView().padding() }
+                    }
+                }
+                .navigationTitle("支付截图 · \(o.id)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("关闭") { proofOrder = nil }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2416,7 +2628,7 @@ struct SlsmsData: Decodable {
     struct Order: Decodable, Identifiable {
         let id: String; let kind: String; let label: String
         let amount: Double; let state: String; let method: String?
-        let created: Double; let screenshotAt: Double?; let expiresAt: Double?
+        let created: Double; let screenshotAt: Double?; let expiresAt: Double?; let hasProof: Bool?
     }
     struct Price: Decodable { let name: String; let cost: Double; let count: Int }
     struct Upstream: Decodable {
@@ -2456,7 +2668,7 @@ struct SlsmsView: View {
         busyId = order.id; actionText = nil
         Task {
             var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-            req.setValue("StatusApp/1.10.5", forHTTPHeaderField: "User-Agent")
+            req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
             struct R: Decodable { let ok: Bool; let already: Bool?; let message: String? }
             do {
                 let (d, _) = try await URLSession.shared.data(for: req)
@@ -2482,7 +2694,7 @@ struct SlsmsView: View {
             .map { String(format: "%02x", $0) }.joined()
         guard let url = URL(string: "https://status.shiluo.net/api/fuyao-admin/slsms?t=\(t)&s=\(sig)") else { return }
         var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
-        req.setValue("StatusApp/1.10.5", forHTTPHeaderField: "User-Agent")
+        req.setValue("StatusApp/1.10.7", forHTTPHeaderField: "User-Agent")
         do {
             let (d, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -2601,6 +2813,13 @@ struct SlsmsView: View {
                                     ForEach(Array(d.pendingReview.enumerated()), id: \.element.id) { i, o in
                                         VStack(alignment: .leading, spacing: 8) {
                                             orderRow(o, showId: true)
+                                            if o.hasProof == false {
+                                                Text("无截图")
+                                                    .font(.system(size: 13)).foregroundColor(muted)
+                                                    .frame(maxWidth: .infinity).padding(.vertical, 18)
+                                                    .background(Color.black.opacity(0.05))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            } else {
                                             Button { proofOrder = o } label: {
                                                 AsyncImage(url: proofURL(o.id)) { phase in
                                                     if let img = phase.image {
@@ -2618,7 +2837,8 @@ struct SlsmsView: View {
                                                     }
                                                 }
                                             }.buttonStyle(.plain)
-                                            Text("点截图看大图，核对金额和备注订单号后再放行")
+                                            }
+                                            Text(o.hasProof == false ? "这单没有付款截图，核对到账记录后再放行" : "点截图看大图，核对金额和备注订单号后再放行")
                                                 .font(.system(size: 12)).foregroundColor(muted)
                                             HStack(spacing: 10) {
                                                 Button {
@@ -2728,4 +2948,4 @@ struct SlsmsView: View {
     }
 }
 
-// build trigger v1.10.5 slsms tab
+// build trigger v1.10.7 fuyao pay review

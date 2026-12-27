@@ -1156,7 +1156,7 @@ struct FuyaoView: View {
     @State private var tokenInput = ""
     @State private var passwordInput = ""
     @State private var segment = 0  // 0账户 1代理 2优惠码
-    @State private var accountSub = 0  // 账户二级: 0充值审核 1用户列表
+    @State private var accountSub = 0  // 账户二级: 0充值审核 1用户列表 2疑似账户
     @State private var data: FuyaoData?
     @State private var errorText: String?
     @State private var search = ""
@@ -1321,9 +1321,12 @@ struct FuyaoView: View {
                     Picker("账户二级菜单", selection: $accountSub) {
                         Text("充值审核").tag(0)
                         Text("用户列表").tag(1)
+                        Text("疑似账户").tag(2)
                     }.pickerStyle(.segmented)
                     if accountSub == 0 {
                         FuyaoPayView(session: session, legacyToken: token, active: active && accountSub == 0, refreshTick: refreshTick)
+                    } else if accountSub == 2 {
+                        FuyaoSuspiciousView(session: session, legacyToken: token, active: active && accountSub == 2, refreshTick: refreshTick)
                     } else if data != nil {
                         TextField("搜索邮箱 / 渠道备注", text: $search)
                             .textFieldStyle(.roundedBorder)
@@ -1674,6 +1677,432 @@ struct FuyaoPayView: View {
     }
 }
 
+// MARK: 扶摇疑似账户（账户二级菜单）
+// 后端: GET /api/fuyao-admin/fuyao-suspicious, 签名消息 "\(t)/fuyao-suspicious"
+// 封禁/解封走现有 adjust: 签名消息 "\(t)/adjust\(id),0,0,\(banned)"
+struct FuyaoSuspiciousData: Decodable {
+    struct IPInfo: Decodable, Identifiable {
+        var id: String { "\(ip)-\(last_seen)" }
+        let ip: String; let province: String; let city: String
+        let isp: String; let country: String
+        let nodes: [String]; let last_seen: Double
+        enum CodingKeys: String, CodingKey {
+            case ip, province, city, isp, country, nodes, last_seen
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ip = c.flexString(.ip); province = c.flexString(.province)
+            city = c.flexString(.city); isp = c.flexString(.isp)
+            country = c.flexString(.country)
+            nodes = c.flexStringArray(.nodes)
+            last_seen = c.flexDouble(.last_seen)
+        }
+    }
+    struct Account: Decodable, Identifiable {
+        let id: Int; let email: String; let plan: String
+        let device_limit: Int; let online_count: Int
+        let ips: [IPInfo]; let provinces: [String]
+        let nodes: [String]; let reasons: [String]
+        let since: Double; let last_seen: Double
+        let hit_count_24h: Int; let banned: Bool
+        let is_test: Bool; let is_admin: Bool
+        enum CodingKeys: String, CodingKey {
+            case id, email, plan, device_limit, online_count, ips, provinces
+            case nodes, reasons, since, last_seen, hit_count_24h, banned, is_test, is_admin
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.flexInt(.id); email = c.flexString(.email); plan = c.flexString(.plan)
+            device_limit = c.flexInt(.device_limit); online_count = c.flexInt(.online_count)
+            ips = (try? c.decodeIfPresent([IPInfo].self, forKey: .ips)) ?? nil ?? []
+            provinces = c.flexStringArray(.provinces)
+            nodes = c.flexStringArray(.nodes)
+            reasons = c.flexStringArray(.reasons)
+            since = c.flexDouble(.since); last_seen = c.flexDouble(.last_seen)
+            hit_count_24h = c.flexInt(.hit_count_24h)
+            banned = c.flexBool(.banned); is_test = c.flexBool(.is_test)
+            // 契约里管理员本不应出现; 若后端带 is_admin, 前端也不给封禁按钮
+            is_admin = c.flexBool(.is_admin)
+        }
+    }
+    let ok: Bool; let now: Double; let collected_at: Double
+    let collector_ok: Bool; let error: String?
+    let online_total: Int
+    let suspicious: [Account]; let test_online: [Account]
+    enum CodingKeys: String, CodingKey {
+        case ok, now, collected_at, collector_ok, error, online_total, suspicious, test_online
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.flexBoolDefault(.ok, true)
+        now = c.flexDouble(.now); collected_at = c.flexDouble(.collected_at)
+        collector_ok = c.flexBoolDefault(.collector_ok, true)
+        error = c.flexOptString(.error)
+        online_total = c.flexInt(.online_total)
+        suspicious = (try? c.decodeIfPresent([Account].self, forKey: .suspicious)) ?? nil ?? []
+        test_online = (try? c.decodeIfPresent([Account].self, forKey: .test_online)) ?? nil ?? []
+    }
+    init(ok: Bool, now: Double, collected_at: Double, collector_ok: Bool, error: String?,
+         online_total: Int, suspicious: [Account], test_online: [Account]) {
+        self.ok = ok; self.now = now; self.collected_at = collected_at
+        self.collector_ok = collector_ok; self.error = error
+        self.online_total = online_total
+        self.suspicious = suspicious; self.test_online = test_online
+    }
+}
+
+struct FuyaoSuspiciousView: View {
+    let session: String
+    let legacyToken: String
+    var active: Bool = true
+    var refreshTick: Int = 0
+    @State private var data: FuyaoSuspiciousData?
+    @State private var errorText: String?
+    @State private var actionText: String?
+    @State private var actionFailed = false
+    @State private var loading = false
+    @State private var busyId: Int?
+    @State private var expandedKey: String?
+    @State private var confirmTarget: FuyaoSuspiciousData.Account?
+    @State private var confirmBan = true
+
+    func signed(_ path: String, _ canon: String, _ query: String) -> URL? {
+        let t = String(Int(Date().timeIntervalSince1970))
+        let key = SymmetricKey(data: Data((session.isEmpty ? legacyToken : session).utf8))
+        let sig = HMAC<SHA256>.authenticationCode(for: Data("\(t)\(path)\(canon)".utf8), using: key)
+            .map { String(format: "%02x", $0) }.joined()
+        let q = query.isEmpty ? "" : "\(query)&"
+        return URL(string: "https://status.shiluo.net/api/fuyao-admin\(path)?\(q)t=\(t)&s=\(sig)")
+    }
+    // 时间戳容错: 秒或毫秒都认
+    func epoch(_ ts: Double) -> Double { ts > 100_000_000_000 ? ts / 1000 : ts }
+    func clockText(_ ts: Double) -> String {
+        let v = epoch(ts)
+        if v <= 0 { return "未知" }
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: v))
+    }
+    func durationText(_ since: Double) -> String {
+        let v = epoch(since)
+        guard v > 0 else { return "未知" }
+        let sec = max(0, Int(Date().timeIntervalSince1970 - v))
+        if sec < 60 { return "不到1分钟" }
+        let min = sec / 60
+        if min < 60 { return "\(min)分钟" }
+        let hour = min / 60; let restMin = min % 60
+        if hour < 24 { return restMin > 0 ? "\(hour)小时\(restMin)分钟" : "\(hour)小时" }
+        let day = hour / 24; let restHour = hour % 24
+        return restHour > 0 ? "\(day)天\(restHour)小时" : "\(day)天"
+    }
+
+    func load() async {
+        guard !session.isEmpty || !legacyToken.isEmpty else {
+            errorText = "还没登录：先在账户页输入管理密码登录一次"; return
+        }
+        guard !loading else { return }
+        guard let url = signed("/fuyao-suspicious", "", "") else {
+            errorText = "请求地址生成失败，点重新加载重试"; return
+        }
+        loading = true; defer { loading = false }
+        var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 15
+        req.setValue("StatusApp/1.10.11", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            if Task.isCancelled { return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 {
+                errorText = "登录失效（401），回账户页重新输入管理密码"; return
+            }
+            if let decoded = try? JSONDecoder().decode(FuyaoSuspiciousData.self, from: d) {
+                if decoded.ok && decoded.collector_ok {
+                    data = decoded; errorText = nil
+                } else if decoded.ok {
+                    // 采集异常: 不拿空/残缺结果覆盖旧列表, 只更新采集状态
+                    if let old = data {
+                        data = FuyaoSuspiciousData(
+                            ok: true, now: decoded.now,
+                            collected_at: decoded.collected_at > 0 ? decoded.collected_at : old.collected_at,
+                            collector_ok: false, error: decoded.error,
+                            online_total: decoded.online_total > 0 ? decoded.online_total : old.online_total,
+                            suspicious: old.suspicious, test_online: old.test_online)
+                        errorText = "采集异常：\(decoded.error ?? "在线数据暂时采不到")。下面是上次数据，可能不完整"
+                    } else {
+                        data = decoded
+                        errorText = "采集异常：\(decoded.error ?? "在线数据暂时采不到")。当前列表可能不完整"
+                    }
+                } else {
+                    errorText = "疑似账户加载失败：\(decoded.error ?? "后端返回 ok=false")\(data == nil ? "" : "。下面是上次数据")"
+                }
+            } else {
+                errorText = "疑似账户数据解析失败（HTTP \(code)）\(data == nil ? "" : "。下面是上次数据")"
+            }
+        } catch let e as URLError where e.code == .timedOut {
+            if !Task.isCancelled {
+                errorText = "请求超时，网络慢\(data == nil ? "" : "。下面是上次数据")"
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorText = "网络请求失败：\(error.localizedDescription)\(data == nil ? "" : "。下面是上次数据")"
+            }
+        }
+    }
+
+    func doBan(_ account: FuyaoSuspiciousData.Account, ban: Bool) {
+        guard busyId == nil, !account.is_admin, !account.is_test else { return }
+        let bannedVal = ban ? 1 : 0
+        guard let url = signed("/adjust", "\(account.id),0,0,\(bannedVal)",
+                               "id=\(account.id)&gb=0&days=0&banned=\(bannedVal)") else {
+            actionFailed = true; actionText = "操作地址生成失败，没有执行，请重试"; return
+        }
+        busyId = account.id; actionText = nil
+        Task {
+            var req = URLRequest(url: url); req.cachePolicy = .reloadIgnoringLocalCacheData; req.timeoutInterval = 30
+            req.setValue("StatusApp/1.10.11", forHTTPHeaderField: "User-Agent")
+            var ok = false
+            var msg = "后端没有返回结果"
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 {
+                    msg = "登录失效（401），回账户页重新输入管理密码"
+                } else if let r = try? JSONDecoder().decode(FuyaoOpResult.self, from: d) {
+                    ok = r.ok
+                    msg = r.error ?? (r.ok ? "" : "后端返回 ok=false（HTTP \(code)）")
+                } else {
+                    msg = "操作结果解析失败（HTTP \(code)）"
+                }
+            } catch {
+                msg = "网络请求失败：\(error.localizedDescription)"
+            }
+            await load()
+            busyId = nil
+            actionFailed = !ok
+            if ok {
+                actionText = errorText == nil
+                    ? "已\(ban ? "封禁" : "解封") \(account.email)，列表已刷新"
+                    : "已\(ban ? "封禁" : "解封") \(account.email)，但列表刷新有异常，下拉核对"
+            } else {
+                actionText = "\(ban ? "封禁" : "解封")失败：\(msg)，下拉刷新核对账号状态"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Layout.spacing) {
+            GlassCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("⚠️ 疑似账户").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                        Spacer()
+                        Text("\(data?.suspicious.count ?? 0) 个")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor((data?.suspicious.isEmpty ?? true) ? greenInk : Color.red)
+                            .monospacedDigit()
+                    }
+                    if let data {
+                        Text("在线账号 \(data.online_total) 个 · 采集 \(clockText(data.collected_at))\(loading ? " · 刷新中…" : "")")
+                            .font(.system(size: 13)).foregroundColor(muted).monospacedDigit()
+                    } else {
+                        Text(loading ? "加载中…" : "暂无数据")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    }
+                }
+            }
+            if let actionText {
+                Text(actionText).font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(actionFailed ? Color.red : greenInk)
+            }
+            if let errorText {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(errorText).font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                    Button(loading ? "加载中…" : "重新加载") { Task { await load() } }
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(blue)
+                        .disabled(loading)
+                }
+            }
+            if let data {
+                if data.suspicious.isEmpty {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(data.collector_ok ? "暂无疑似账户" : "暂无疑似账户（采集异常）")
+                                .font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                            Text("在线账号 \(data.online_total) 个 · 采集 \(clockText(data.collected_at))")
+                                .font(.system(size: 13)).foregroundColor(muted).monospacedDigit()
+                            if !data.collector_ok {
+                                Text("采集异常期间不能确认真的没有疑似账户，恢复后会自动刷新。")
+                                    .font(.system(size: 13)).foregroundColor(.orange)
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(data.suspicious) { account in
+                        accountCard(account, testSection: false)
+                    }
+                }
+                if !data.test_online.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("测试账号在线（\(data.test_online.count)）")
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(ink)
+                        Text("测试账号只展示，不提供封禁。")
+                            .font(.system(size: 12)).foregroundColor(muted)
+                    }.padding(.top, 4)
+                    ForEach(data.test_online) { account in
+                        accountCard(account, testSection: true)
+                    }
+                }
+            } else if errorText == nil {
+                GlassCard {
+                    HStack(spacing: 12) {
+                        Text("加载中…").foregroundColor(muted)
+                        Button("重新加载") { Task { await load() } }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(blue)
+                            .disabled(loading)
+                    }
+                }
+            }
+        }
+        // 切入自动加载 + 父级下拉 refreshTick 触发; 停留每30秒自动刷新
+        .task(id: "\(active)-\(refreshTick)") {
+            guard active else { return }
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await load()
+            }
+        }
+        .alert(
+            confirmBan ? "封禁这个账号？" : "解封这个账号？",
+            isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } })
+        ) {
+            if let a = confirmTarget {
+                Button(confirmBan ? "确认封禁" : "确认解封",
+                       role: confirmBan ? .destructive : nil) {
+                    let target = a; let ban = confirmBan; confirmTarget = nil
+                    doBan(target, ban: ban)
+                }
+            }
+            Button("取消", role: .cancel) { confirmTarget = nil }
+        } message: {
+            if let a = confirmTarget {
+                Text(confirmBan
+                     ? "\(a.email)：封禁后该账号将无法正常使用扶摇节点，直到你在这里或用户列表解封。套餐和余额不会被删除。"
+                     : "\(a.email)：解封后该账号恢复正常使用扶摇节点。")
+            }
+        }
+    }
+
+    func badge(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.system(size: 10, weight: .semibold)).foregroundColor(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14)).clipShape(Capsule())
+    }
+    func infoRow(_ label: String, _ value: String, color: Color = ink) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label).font(.system(size: 13)).foregroundColor(muted)
+                .frame(width: 76, alignment: .leading)
+            Text(value).font(.system(size: 13)).foregroundColor(color)
+            Spacer(minLength: 0)
+        }
+    }
+    func accountCard(_ a: FuyaoSuspiciousData.Account, testSection: Bool) -> some View {
+        let key = "\(testSection ? "test" : "susp")-\(a.id)"
+        let expanded = expandedKey == key
+        let overLimit = a.device_limit > 0 && a.online_count > a.device_limit
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    expandedKey = expanded ? nil : key
+                } label: {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 6) {
+                            Dot(ok: !a.banned)
+                            Text(a.email.isEmpty ? "账号 #\(a.id)" : a.email)
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                                .lineLimit(1)
+                            if a.banned { badge("已封禁", .red) }
+                            if a.is_test || testSection { badge("测试", purple) }
+                            if a.is_admin { badge("管理员", purple) }
+                            Spacer()
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11)).foregroundColor(muted)
+                        }
+                        HStack(spacing: 8) {
+                            Text("套餐 \(a.plan.isEmpty ? "未知" : a.plan)")
+                                .font(.system(size: 13)).foregroundColor(muted).lineLimit(1)
+                            Spacer()
+                            Text("在线IP \(a.online_count)/\(a.device_limit > 0 ? "\(a.device_limit)" : "不限")")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(overLimit ? Color.red : ink).monospacedDigit()
+                        }
+                        infoRow("省份", a.provinces.isEmpty ? "未知" : a.provinces.joined(separator: "、"))
+                        infoRow("节点", a.nodes.isEmpty ? "未知" : a.nodes.joined(separator: "、"))
+                        infoRow("疑似原因",
+                                a.reasons.isEmpty ? "后端未提供" : a.reasons.joined(separator: "；"),
+                                color: a.reasons.isEmpty ? muted : Color.orange)
+                        infoRow("持续", "\(durationText(a.since)) · 最后在线 \(clockText(a.last_seen))")
+                        infoRow("24h撞上限", "\(a.hit_count_24h) 次")
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain)
+                if expanded {
+                    Divider()
+                    Text("在线 IP 明细（\(a.ips.count)）")
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                    if a.ips.isEmpty {
+                        Text("后端未提供 IP 明细").font(.system(size: 13)).foregroundColor(muted)
+                    } else {
+                        ForEach(Array(a.ips.enumerated()), id: \.offset) { _, ip in
+                            ipRow(ip)
+                        }
+                    }
+                    if testSection || a.is_test {
+                        Text("测试账号，只展示，不提供封禁。")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    } else if a.is_admin {
+                        Text("管理员账号，不提供封禁。")
+                            .font(.system(size: 13)).foregroundColor(muted)
+                    } else {
+                        Button {
+                            confirmBan = !a.banned; confirmTarget = a
+                        } label: {
+                            Text(busyId == a.id ? "处理中…" : (a.banned ? "解封这个账号" : "封禁这个账号"))
+                                .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                                .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                .background(a.banned ? greenInk : Color.red)
+                                .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+                        .disabled(busyId != nil)
+                        .opacity(busyId != nil && busyId != a.id ? 0.5 : 1)
+                    }
+                }
+            }
+        }
+    }
+    func ipRow(_ ip: FuyaoSuspiciousData.IPInfo) -> some View {
+        let place = [ip.country, ip.province, ip.city, ip.isp]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(ip.ip.isEmpty ? "IP 未知" : ip.ip)
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(ink)
+                    .monospacedDigit().lineLimit(1)
+                Spacer()
+                Text("最后在线 \(clockText(ip.last_seen))")
+                    .font(.system(size: 12)).foregroundColor(muted).monospacedDigit()
+            }
+            Text(place.isEmpty ? "归属地未知" : place)
+                .font(.system(size: 12)).foregroundColor(muted)
+            if !ip.nodes.isEmpty {
+                Text("节点：\(ip.nodes.joined(separator: "、"))")
+                    .font(.system(size: 12)).foregroundColor(muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10).background(Color.white.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 // MARK: 扶摇推广代理管理
 // 容错解码：后端若把布尔发成 0/1、数字发成浮点/字符串、字段缺失或为 null，
 // 不能让整个代理列表解码失败只剩「加载中」。缺失字段给默认值，ok=false 时带 error。
@@ -1710,6 +2139,16 @@ extension KeyedDecodingContainer {
         guard contains(key), !((try? decodeNil(forKey: key)) ?? true) else { return nil }
         let v = flexString(key)
         return v.isEmpty ? nil : v
+    }
+    func flexBoolDefault(_ key: Key, _ fallback: Bool) -> Bool {
+        guard contains(key), !((try? decodeNil(forKey: key)) ?? true) else { return fallback }
+        return flexBool(key)
+    }
+    func flexStringArray(_ key: Key) -> [String] {
+        if let v = try? decodeIfPresent([String].self, forKey: key) { return v }
+        if let v = try? decodeIfPresent([Int].self, forKey: key) { return v.map(String.init) }
+        let single = flexString(key)
+        return single.isEmpty ? [] : [single]
     }
 }
 struct FuyaoAgentsData: Decodable {
@@ -3063,4 +3502,4 @@ struct SlsmsView: View, Equatable {
     }
 }
 
-// build trigger v1.10.9 slsms cache/prefetch + fuyao-pay ok:1 decode fix
+// build trigger v1.10.11 build23 fuyao suspicious accounts page

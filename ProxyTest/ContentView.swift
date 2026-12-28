@@ -391,6 +391,7 @@ final class Store: ObservableObject {
     @Published var sortByLatency: Bool = false
     @Published var refreshing: Bool = false
     @Published var coreKind: CoreKind = CoreSelector.current
+    @Published var autoCore: Bool = UserDefaults.standard.object(forKey: "coreAuto") as? Bool ?? true
 
     private let d = UserDefaults.standard
 
@@ -406,6 +407,9 @@ final class Store: ObservableObject {
         autoFastest = d.bool(forKey: "autoFastest")
         sortByLatency = d.bool(forKey: "sortByLatency")
         session = KeychainStore.load()
+        NotificationCenter.default.addObserver(forName: Notification.Name("FuyaoCoreSwitched"), object: nil, queue: .main) { [weak self] note in
+            if let raw = note.object as? String, let k = CoreKind(rawValue: raw) { self?.coreKind = k }
+        }
     }
 
     var selected: NodeItem? { nodes.first { $0.id == selectedID } }
@@ -458,6 +462,11 @@ final class Store: ObservableObject {
         coreKind = k
         CoreSelector.current = k
         LogStore.shared.add("内核已选择：\(k.displayName)")
+    }
+    func setAutoCore(_ v: Bool) {
+        autoCore = v
+        d.set(v, forKey: "coreAuto")
+        LogStore.shared.add(v ? "内核自动切换已开（默认 sing-box，连续两次判定差切另一内核试）" : "内核手动锁定：\(coreKind.displayName)，不自动切换")
     }
     func clearManualNodes() {
         nodes.removeAll { !$0.isFuyao }
@@ -797,6 +806,17 @@ final class VPNManager: ObservableObject {
     private let connectedSinceKey = "vpn.connectedSince"
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
+    // 自动切换内核：默认 sing-box，连续两次判定差（观察≥1分钟）切另一内核试，
+    // 好留不好切回，冷却5分钟防横跳；手动锁定时不自动切。
+    private var lastNode: NodeItem?
+    private var lastMode: String = "rule"
+    private var monitorTimer: Timer?
+    private var badCount = 0
+    private var firstBadAt: Date?
+    private var cooldownUntil: Date = .distantPast
+    private var trialCore: CoreKind?
+    private var trialSince: Date?
+    private var probing = false
 
     var isOn: Bool { pendingStart || status == .connected || status == .connecting || status == .reasserting }
     var statusText: String {
@@ -830,6 +850,7 @@ final class VPNManager: ObservableObject {
         }
         if status == .connected {
             pendingStart = false
+            startCoreMonitor()
             if connectedSince == nil {
                 let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
                 let since = stored > 0 ? Date(timeIntervalSince1970: stored) : Date()
@@ -838,11 +859,13 @@ final class VPNManager: ObservableObject {
             }
         }
         if manager != nil && (status == .disconnected || status == .invalid) {
+            stopCoreMonitor()
             connectedSince = nil
             UserDefaults.standard.removeObject(forKey: connectedSinceKey)
         }
         if (old == .connecting || old == .reasserting) && status == .disconnected {
             pendingStart = false
+            noteCoreBad(reason: "连接/重连失败")
             message = "连接失败，正在读取隧道错误…"
             // 读系统记录的断开错误：扩展失败时把 stage 写进 NSError 回传，
             // 进程已退出时这是唯一真实原因（不依赖 App Group）。
@@ -902,6 +925,8 @@ final class VPNManager: ObservableObject {
     }
 
     func stop() {
+        stopCoreMonitor()
+        trialCore = nil; badCount = 0; firstBadAt = nil
         pendingStart = false
         connectedSince = nil
         UserDefaults.standard.removeObject(forKey: connectedSinceKey)
@@ -921,6 +946,7 @@ final class VPNManager: ObservableObject {
     }
 
     func start(node: NodeItem?, mode: String) {
+        lastNode = node; lastMode = mode
         // 立即进入连接中状态，不等 loadAll/save/load 三段回调才动界面
         pendingStart = true
         if let node { message = "正在连接「\(node.name)」" }
@@ -1059,6 +1085,81 @@ final class VPNManager: ObservableObject {
             }
         } catch {
             done("读取隧道状态失败：\((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: 自动切换内核监测
+    private var autoCoreEnabled: Bool {
+        UserDefaults.standard.object(forKey: "coreAuto") as? Bool ?? true
+    }
+    private func startCoreMonitor() {
+        guard monitorTimer == nil else { return }
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.probeCore()
+        }
+    }
+    private func stopCoreMonitor() {
+        monitorTimer?.invalidate(); monitorTimer = nil
+    }
+    private func probeCore() {
+        guard autoCoreEnabled, status == .connected, !probing else { return }
+        probing = true
+        let begin = Date()
+        var req = URLRequest(url: URL(string: "https://www.gstatic.com/generate_204")!, timeoutInterval: 6)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.probing = false
+                let ms = Int(Date().timeIntervalSince(begin) * 1000)
+                let ok = err == nil && (resp as? HTTPURLResponse)?.statusCode == 204
+                if ok && ms <= 1500 {
+                    self.badCount = 0; self.firstBadAt = nil
+                    if let trial = self.trialCore, let since = self.trialSince,
+                       Date().timeIntervalSince(since) >= 60 {
+                        LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
+                        self.trialCore = nil; self.trialSince = nil
+                    }
+                } else {
+                    self.noteCoreBad(reason: ok ? "延迟过高 \(ms)ms" : "探测超时/失败")
+                }
+            }
+        }.resume()
+    }
+    private func noteCoreBad(reason: String) {
+        guard autoCoreEnabled, lastNode != nil else { return }
+        // 试运行内核也差：切回原内核
+        if let trial = trialCore, let since = trialSince,
+           Date().timeIntervalSince(since) >= 60 {
+            let back: CoreKind = trial == .mihomo ? .singBox : .mihomo
+            trialCore = nil; trialSince = nil; badCount = 0; firstBadAt = nil
+            cooldownUntil = Date().addingTimeInterval(300)
+            LogStore.shared.add("自动切换：\(trial.displayName) 试运行仍差（\(reason)），切回 \(back.displayName)，冷却5分钟")
+            switchCore(to: back)
+            return
+        }
+        if firstBadAt == nil { firstBadAt = Date() }
+        badCount += 1
+        LogStore.shared.add("内核监测判定差 \(badCount)/2：\(reason)（当前 \(CoreSelector.current.displayName)）")
+        guard badCount >= 2, let first = firstBadAt,
+              Date().timeIntervalSince(first) >= 60,
+              Date() >= cooldownUntil else { return }
+        let cur = CoreSelector.current
+        let next: CoreKind = cur == .singBox ? .mihomo : .singBox
+        badCount = 0; firstBadAt = nil
+        trialCore = next; trialSince = Date()
+        cooldownUntil = Date().addingTimeInterval(300)
+        LogStore.shared.add("自动切换：\(cur.displayName) 连续两次判定差，切 \(next.displayName) 试运行")
+        message = "当前内核不稳定，自动切换到 \(next.displayName) 试运行…"
+        switchCore(to: next)
+    }
+    private func switchCore(to kind: CoreKind) {
+        CoreSelector.current = kind
+        NotificationCenter.default.post(name: Notification.Name("FuyaoCoreSwitched"), object: kind.rawValue)
+        guard let node = lastNode else { return }
+        manager?.connection.stopVPNTunnel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.start(node: node, mode: self?.lastMode ?? "rule")
         }
     }
 
@@ -2193,7 +2294,7 @@ struct ContentView: View {
                     }
                     rowDivider
                     iconRow(icon: "cpu", title: "内核选择",
-                            sub: "\(store.coreKind.displayName)（当前）· 双核可切换") { showCorePicker = true }
+                            sub: store.autoCore ? "自动切换（当前 \(store.coreKind.displayName)）" : "手动锁定 \(store.coreKind.displayName)") { showCorePicker = true }
                     rowDivider
                     toggleRow(icon: "bolt", title: "自动选最快",
                               sub: "测速后自动切到延迟最低的节点",
@@ -2604,11 +2705,33 @@ struct CorePickerView: View {
                 }
                 .padding(.bottom, 6)
 
+                Button {
+                    store.setAutoCore(true)
+                    onToast("内核自动切换已开")
+                    dismiss()
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动切换（推荐）").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
+                            Text("默认 sing-box；连续两次判定差（观察≥1分钟）切 mihomo 试，好留不好切回，冷却防横跳")
+                                .font(.system(size: 11)).foregroundColor(FY.muted).multilineTextAlignment(.leading)
+                        }
+                        Spacer()
+                        if store.autoCore {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundColor(FY.accent)
+                        }
+                    }
+                    .padding(14)
+                    .fyGlassButton(cornerRadius: 22, tint: store.autoCore ? FY.accent : nil)
+                }
+                .buttonStyle(FYPressStyle())
+
                 ForEach(CoreKind.allCases, id: \.self) { kind in
                     Button {
                         if kind.isAvailable {
+                            store.setAutoCore(false)
                             store.setCoreKind(kind)
-                            onToast("当前内核：\(kind.displayName)")
+                            onToast("手动锁定内核：\(kind.displayName)")
                             dismiss()
                         } else {
                             showMihomoInfo = true
@@ -2633,7 +2756,7 @@ struct CorePickerView: View {
                                     .multilineTextAlignment(.leading)
                             }
                             Spacer()
-                            if store.coreKind == kind {
+                            if !store.autoCore && store.coreKind == kind {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 18)).foregroundColor(FY.accent)
                             } else {
@@ -2643,7 +2766,7 @@ struct CorePickerView: View {
                         }
                         .padding(14)
                         .fyGlassButton(cornerRadius: 22,
-                                       tint: store.coreKind == kind ? FY.accent : nil)
+                                       tint: !store.autoCore && store.coreKind == kind ? FY.accent : nil)
                     }
                     .buttonStyle(FYPressStyle())
                 }

@@ -2,6 +2,8 @@
 # 在既有 build-proxy workflow 的 macOS runner 内、Xcode 编译 MihomoTunnel 前
 # 编裁剪版 Libmihomo.xcframework（不新增 workflow 文件）。
 set -euo pipefail
+exec > >(tee /tmp/libmihomo-build.log) 2>&1
+trap 'echo "::error::libmihomo build failed: $(tail -5 /tmp/libmihomo-build.log | tr "\n" " | ")"' ERR
 cd "$(dirname "$0")"
 if [ -d Libmihomo.xcframework ]; then echo "Libmihomo already built"; exit 0; fi
 export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/hostedtoolcache/go/bin:$PATH"

@@ -3272,7 +3272,7 @@ struct SlsmsView: View, Equatable {
     func stateText(_ s: String) -> String {
         ["waiting": "等待验证码", "done": "已收码", "refunded": "已退款",
          "pending_payment": "待付款", "pending_review": "待审核", "paid": "已到账",
-         "rejected": "已拒绝", "cancelled": "已取消", "expired": "已过期"][s] ?? s
+         "rejected": "已拒绝", "cancelled": "已取消", "expired": "超时未付款"][s] ?? s
     }
     func stateColor(_ s: String) -> Color {
         switch s {

@@ -48,9 +48,12 @@ go get github.com/sagernet/gomobile/bind@latest
 go mod tidy
 gomobile bind -target=ios -tags "with_gvisor fuyao_trim no_easytier no_naive no_tailscale no_zerotier" -ldflags="-s -w" -o ../../../Libmihomo.xcframework .
 cd ../../..
-ls -lh Libmihomo.xcframework
+mkdir -p Frameworks
+rm -rf Frameworks/Libmihomo.framework
+cp -R Libmihomo.xcframework/ios-arm64/Libmihomo.framework Frameworks/
+ls -lh Libmihomo.xcframework Frameworks/Libmihomo.framework
 du -sh Libmihomo.xcframework
 # 诊断: 提前 typecheck, 把 Swift 报错打成 annotation (日志无权限看)
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-swiftc -sdk "$SDK" -target arm64-apple-ios16.2 -F "$PWD" -typecheck ../MihomoTunnel/PacketTunnelProvider.swift 2>/tmp/swift-err.txt || echo "::error::MihomoTunnel swift: $(head -c 1500 /tmp/swift-err.txt | tr '\n' '|')"
+swiftc -sdk "$SDK" -target arm64-apple-ios16.2 -F "$PWD/Frameworks" -typecheck ../MihomoTunnel/PacketTunnelProvider.swift 2>/tmp/swift-err.txt || echo "::error::MihomoTunnel swift: $(head -c 1500 /tmp/swift-err.txt | tr '\n' '|')"
 swiftc -sdk "$SDK" -target arm64-apple-ios16.2 -typecheck ../ProxyTest/*.swift 2>/tmp/swift-err2.txt || echo "::error::ProxyTest swift: $(head -c 1500 /tmp/swift-err2.txt | tr '\n' '|')"

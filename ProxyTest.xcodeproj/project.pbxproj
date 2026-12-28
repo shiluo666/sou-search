@@ -543,7 +543,7 @@
 				CURRENT_PROJECT_VERSION = 30;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(SRCROOT)/MihomoCore",
+					"$(SRCROOT)/MihomoCore/Frameworks",
 				);
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MihomoTunnel/Info.plist;
@@ -583,7 +583,7 @@
 				CURRENT_PROJECT_VERSION = 30;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(SRCROOT)/MihomoCore",
+					"$(SRCROOT)/MihomoCore/Frameworks",
 				);
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MihomoTunnel/Info.plist;

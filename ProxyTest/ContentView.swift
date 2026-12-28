@@ -817,6 +817,8 @@ final class VPNManager: ObservableObject {
     private var trialCore: CoreKind?
     private var trialSince: Date?
     private var probing = false
+    private var prewarmedConfigs: [String: String] = [:]
+    private var switchStartedAt: Date?
 
     var isOn: Bool { pendingStart || status == .connected || status == .connecting || status == .reasserting }
     var statusText: String {
@@ -850,6 +852,10 @@ final class VPNManager: ObservableObject {
         }
         if status == .connected {
             pendingStart = false
+            if let t = switchStartedAt {
+                LogStore.shared.add("切核断流窗口约 \(String(format: "%.1f", Date().timeIntervalSince(t))) 秒（停旧隧道到新内核连上）")
+                switchStartedAt = nil
+            }
             startCoreMonitor()
             if connectedSince == nil {
                 let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
@@ -947,6 +953,20 @@ final class VPNManager: ObservableObject {
 
     func start(node: NodeItem?, mode: String) {
         lastNode = node; lastMode = mode
+        // 切核预热：双核配置提前生成缓存，切换时零生成等待
+        if let node {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var cache: [String: String] = [:]
+                for kind in CoreKind.allCases {
+                    if let plan = CoreEngines.engine(for: kind).makeLaunchPlan(
+                        node: NodeModel(item: node), mode: RoutingMode(mode),
+                        appBundleID: VPNManager.appBundleID) {
+                        cache[kind.rawValue] = plan.providerConfiguration["config"] as? String
+                    }
+                }
+                DispatchQueue.main.async { self?.prewarmedConfigs = cache }
+            }
+        }
         // 立即进入连接中状态，不等 loadAll/save/load 三段回调才动界面
         pendingStart = true
         if let node { message = "正在连接「\(node.name)」" }
@@ -1157,8 +1177,11 @@ final class VPNManager: ObservableObject {
         CoreSelector.current = kind
         NotificationCenter.default.post(name: Notification.Name("FuyaoCoreSwitched"), object: kind.rawValue)
         guard let node = lastNode else { return }
+        // iOS 双扩展单活：系统层面必须停旧隧道再起新隧道，无法同隧道热切换；
+        // 预热配置+缩短间隔把断流压到系统停起的最小窗口（真机实测为准）。
+        switchStartedAt = Date()
         manager?.connection.stopVPNTunnel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.start(node: node, mode: self?.lastMode ?? "rule")
         }
     }

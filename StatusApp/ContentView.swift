@@ -3408,7 +3408,46 @@ struct SlsmsView: View, Equatable {
                                 }
                             }
                         }
-                        orderCard("待付款", d.pendingPayment, empty: "没有待付款订单", showId: true)
+                        GlassCard {
+                            VStack(spacing: 0) {
+                                HStack {
+                                    Text("待付款").font(.system(size: 16, weight: .semibold)).foregroundColor(ink)
+                                    Spacer()
+                                    Text("\(d.pendingPayment.count) 笔").font(.system(size: 13)).foregroundColor(muted)
+                                }.padding(.bottom, 4)
+                                if d.pendingPayment.isEmpty {
+                                    Text("没有待付款订单").font(.system(size: 13)).foregroundColor(muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
+                                } else {
+                                    ForEach(Array(d.pendingPayment.enumerated()), id: \.element.id) { i, o in
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            orderRow(o, showId: true)
+                                            Text("未传截图。核对支付宝到账记录后可手动确认；确认没付款可取消。")
+                                                .font(.system(size: 12)).foregroundColor(muted)
+                                            HStack(spacing: 10) {
+                                                Button {
+                                                    confirmAction = "confirm"; confirmTarget = o
+                                                } label: {
+                                                    Text(busyId == o.id ? "处理中…" : "手动确认到账 \(money(o.amount))")
+                                                        .font(.system(size: 15, weight: .semibold))
+                                                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                                }.buttonStyle(.borderedProminent).tint(greenInk)
+                                                .disabled(busyId != nil)
+                                                Button {
+                                                    confirmAction = "cancel"; confirmTarget = o
+                                                } label: {
+                                                    Text("取消订单")
+                                                        .font(.system(size: 15, weight: .semibold))
+                                                        .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                                }.buttonStyle(.bordered).tint(.red)
+                                                .disabled(busyId != nil)
+                                            }
+                                        }.padding(.vertical, 8)
+                                        if i < d.pendingPayment.count - 1 { Divider() }
+                                    }
+                                }
+                            }
+                        }
                         GlassCard {
                             VStack(spacing: 0) {
                                 HStack {
@@ -3462,20 +3501,20 @@ struct SlsmsView: View, Equatable {
             }.refreshable { await load(force: true) }
         }
         .alert(
-            confirmAction == "confirm" ? "确认这笔已到账？" : "拒绝这笔订单？",
+            confirmAction == "confirm" ? "确认这笔已到账？" : (confirmAction == "cancel" ? "取消这笔待付款订单？" : "拒绝这笔订单？"),
             isPresented: Binding(get: { confirmTarget != nil }, set: { if !$0 { confirmTarget = nil } })
         ) {
             if let o = confirmTarget {
-                Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : "确认拒绝",
+                Button(confirmAction == "confirm" ? "确认到账，放行 \(money(o.amount))" : (confirmAction == "cancel" ? "确认取消订单" : "确认拒绝"),
                        role: confirmAction == "confirm" ? nil : .destructive) {
-                    let target = o; let act = confirmAction; confirmTarget = nil
+                    let target = o; let act = confirmAction == "cancel" ? "reject" : confirmAction; confirmTarget = nil
                     doAction(target, act)
                 }
             }
             Button("取消", role: .cancel) { confirmTarget = nil }
         } message: {
             if let o = confirmTarget {
-                Text("订单 \(o.id) · \(money(o.amount))。\(confirmAction == "confirm" ? "放行后余额直接加到买家账户，同一单不会重复加。" : "拒绝后买家会收到未到账通知。")")
+                Text("订单 \(o.id) · \(money(o.amount))。\(confirmAction == "confirm" ? "放行后余额直接加到买家账户，同一单不会重复加。" : (confirmAction == "cancel" ? "取消后这单不再待付款，买家不会加余额。" : "拒绝后买家会收到未到账通知。"))")
             }
         }
         .sheet(item: $proofOrder) { o in
@@ -3510,4 +3549,4 @@ struct SlsmsView: View, Equatable {
     }
 }
 
-// build trigger v1.10.12 build24 atlanta traffic real NIC usage
+// build trigger v1.10.13 build25 slsms pending payment actions

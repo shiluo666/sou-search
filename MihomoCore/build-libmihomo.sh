@@ -5,7 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 if [ -d Libmihomo.xcframework ]; then echo "Libmihomo already built"; exit 0; fi
 export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/hostedtoolcache/go/bin:$PATH"
-command -v go || ls /opt/hostedtoolcache/go/*/x64/bin/go 2>/dev/null | tail -1
+if ! command -v go >/dev/null; then
+  GO_BIN=$(ls -d /opt/hostedtoolcache/go/*/arm64/bin /opt/hostedtoolcache/go/*/x64/bin 2>/dev/null | tail -1 || true)
+  [ -n "$GO_BIN" ] && export PATH="$GO_BIN:$PATH"
+fi
 export GOPATH="$PWD/gopath" GOCACHE="$PWD/gocache" TMPDIR="$PWD/tmp"
 mkdir -p "$TMPDIR" "$GOPATH"
 go version

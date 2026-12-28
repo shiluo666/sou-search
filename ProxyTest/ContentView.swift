@@ -650,7 +650,11 @@ final class Store: ObservableObject {
     func testOne(_ node: NodeItem, log: Bool = true) async {
         guard node.recognized, !node.host.isEmpty, node.port > 0 else { return }
         await MainActor.run { testingIDs.insert(node.id) }
-        let ms = await Store.tcpLatency(host: node.host, port: node.port)
+        // Hy2 是 UDP，节点端口通常不听 TCP，拿它测 TCP 必然超时/假结果；
+        // 改测同机 443 TCP 作线路延迟参考（v1.3.6）
+        let scheme = node.raw.lowercased()
+        let isHy2 = scheme.hasPrefix("hysteria2://") || scheme.hasPrefix("hy2://")
+        let ms = await Store.tcpLatency(host: node.host, port: isHy2 ? 443 : node.port)
         await MainActor.run {
             testingIDs.remove(node.id)
             if let ms {
@@ -672,7 +676,7 @@ final class Store: ObservableObject {
         defer { Task { @MainActor in self.isTestingAll = false } }
         var index = 0
         while index < targets.count {
-            let chunk = Array(targets[index..<min(index + 6, targets.count)])
+            let chunk = Array(targets[index..<min(index + 3, targets.count)])
             await withTaskGroup(of: Void.self) { group in
                 for node in chunk {
                     group.addTask { await self.testOne(node, log: false) }
@@ -692,24 +696,64 @@ final class Store: ObservableObject {
         return fastest
     }
 
-    static func physicalInterfaceType() -> NWInterface.InterfaceType {
+    /// 物理网卡类型（wifi/cellular）。NWPathMonitor 必须 start 后才有路径，
+    /// 旧版没 start 就读 currentPath 拿到空路径回退 .other，而 VPN 隧道
+    /// 接口类型正是 .other，测速流量全被塞进当前隧道：嵌套连接大批超时、
+    /// 个别被本地协议栈应答出 2-3ms 假延迟（2026-12-28 真机实锤，v1.3.6 修）。
+    private static var cachedInterface: NWInterface.InterfaceType?
+    static func physicalInterfaceType() -> NWInterface.InterfaceType? {
+        if let cachedInterface { return cachedInterface }
         let monitor = NWPathMonitor()
-        let path = monitor.currentPath
+        let sem = DispatchSemaphore(value: 0)
+        var result: NWInterface.InterfaceType?
+        monitor.pathUpdateHandler = { path in
+            if path.usesInterfaceType(.wifi) { result = .wifi }
+            else if path.usesInterfaceType(.cellular) { result = .cellular }
+            else if path.usesInterfaceType(.wiredEthernet) { result = .wiredEthernet }
+            sem.signal()
+        }
+        monitor.start(queue: DispatchQueue(label: "fy.path"))
+        _ = sem.wait(timeout: .now() + 0.5)
         monitor.cancel()
-        if path.usesInterfaceType(.wifi) { return .wifi }
-        if path.usesInterfaceType(.cellular) { return .cellular }
-        if path.usesInterfaceType(.wiredEthernet) { return .wiredEthernet }
-        return .other
+        cachedInterface = result
+        return result
     }
 
-    static func tcpLatency(host: String, port: Int, timeout: Double = 3) async -> Int? {
+    /// 保真测速：物理网卡直连 TCP 握手计时（绕开已连接的隧道），
+    /// 测 2 次取较小值压波动；超时重试一次；公网节点 <10ms 判测法失真丢弃
+    /// （日本最快也要 25ms+，美国 120ms+，2-3ms 只可能是本地应答）。
+    static func tcpLatency(host: String, port: Int, timeout: Double = 5) async -> Int? {
+        var samples: [Int] = []
+        for attempt in 0..<3 {
+            if samples.count >= 2 { break }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 150_000_000) }
+            if let ms = await tcpOnce(host: host, port: port, timeout: timeout) {
+                if ms < 10 && !isPrivateHost(host) { continue } // 失真样本，丢弃重试
+                samples.append(ms)
+            }
+        }
+        return samples.min()
+    }
+
+    private static func isPrivateHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "localhost" || h.hasPrefix("127.") || h.hasPrefix("10.")
+            || h.hasPrefix("192.168.") || h.hasPrefix("172.16.") || h.hasPrefix("172.17.")
+            || h.hasPrefix("172.18.") || h.hasPrefix("172.19.") || h.hasPrefix("172.2")
+            || h.hasPrefix("172.30.") || h.hasPrefix("172.31.")
+    }
+
+    private static func tcpOnce(host: String, port: Int, timeout: Double) async -> Int? {
         guard port > 0, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             return nil
         }
         return await withCheckedContinuation { cont in
             let params = NWParameters.tcp
-            // 强制走物理网卡直连测速，避免已开的其他 VPN 隧道本地应答出假延迟
-            params.requiredInterfaceType = Store.physicalInterfaceType()
+            // 强制走物理网卡直连测速，绕开已连接的 VPN 隧道（拿不到物理
+            // 网卡时不设 required，避免 .other 误绑隧道）
+            if let iface = Store.physicalInterfaceType() {
+                params.requiredInterfaceType = iface
+            }
             params.prohibitExpensivePaths = false
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
             let lock = NSLock()
@@ -733,7 +777,7 @@ final class Store: ObservableObject {
                     break
                 }
             }
-            conn.start(queue: .global(qos: .utility))
+            conn.start(queue: .global(qos: .userInitiated))
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                 finish(nil)
             }
@@ -920,7 +964,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.5")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -1806,7 +1850,7 @@ struct ContentView: View {
     }
 
     private func testAllNodes() {
-        if vpn.isOn { showToast("已连接时测速走隧道，结果仅供参考") }
+        if vpn.isOn { showToast("测速走物理网卡直连，不经过当前节点") }
         Task {
             let before = store.selectedID
             let fastest = await store.testAll()
@@ -1930,7 +1974,7 @@ struct ContentView: View {
                     .padding(.vertical, 4)
                     .fyCard(cornerRadius: 24)
                 }
-                Text("延迟为最近一次测速结果 · 长按节点：测速 / 二维码 / 复制 / 删除")
+                Text("延迟为物理网卡直连实测（Hy2 测同机 443）· 长按节点：测速 / 二维码 / 复制 / 删除")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
                     .padding(.top, 2).padding(.bottom, 86)
             }
@@ -2211,7 +2255,7 @@ struct ContentView: View {
     }
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.5"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6"
     }
 
     /// 上次账号刷新时间（session 落盘时刻），无记录不显示

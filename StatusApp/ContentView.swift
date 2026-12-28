@@ -121,6 +121,14 @@ final class Store: ObservableObject {
             UserDefaults.standard.set(Date(), forKey: "cache-at")
         }
     }
+    // 亚特兰大本月真实用量: 网卡双向累计(machines口径), 不是节点订阅流量
+    var atlantaMonthUsed: Double {
+        if let m = machines?.machines.first(where: { $0.name.hasPrefix("亚特兰大") }),
+           let rx = m.month_rx, let tx = m.month_tx {
+            return rx + tx
+        }
+        return nodeTotal
+    }
     var nodeTotal: Double {
         let q = traffic?.qr, s = traffic?.sub, nx = traffic?.nextin
         return (q?.tx ?? 0) + (q?.rx ?? 0) + (s?.tx ?? 0) + (s?.rx ?? 0) + (nx?.tx ?? 0) + (nx?.rx ?? 0)
@@ -564,7 +572,7 @@ struct OverviewView: View {
 
     var atlantaCard: some View {
         let quota: Double = 5e12
-        let used = store.nodeTotal
+        let used = store.atlantaMonthUsed
         return GlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -580,7 +588,7 @@ struct OverviewView: View {
                         .font(.system(size: 26, weight: .bold)).foregroundColor(ink).monospacedDigit()
                 }
                 QuotaBar(used: used, quota: quota, color: blue)
-                Text("已用 \(fmt(used)) / 5 TB").font(.system(size: 11)).foregroundColor(muted)
+                Text("已用 \(fmt(used))（双向）/ 5 TB").font(.system(size: 11)).foregroundColor(muted)
                 if let s = store.sys {
                     HStack(spacing: 16) {
                         Text("CPU \(Int(s.cpu_pct.rounded()))%")
@@ -668,7 +676,7 @@ struct TrafficDashboardView: View {
 
     var atlantaTraffic: some View {
         let quota: Double = 5e12
-        let used = store.nodeTotal
+        let used = store.atlantaMonthUsed
         return GlassCard {
             VStack(alignment: .leading, spacing: 8) {
                 Text("🇺🇸 亚特兰大 · 本月流量").font(.system(size: 14)).foregroundColor(muted)
@@ -3502,4 +3510,4 @@ struct SlsmsView: View, Equatable {
     }
 }
 
-// build trigger v1.10.11 build23 fuyao suspicious accounts page
+// build trigger v1.10.12 build24 atlanta traffic real NIC usage

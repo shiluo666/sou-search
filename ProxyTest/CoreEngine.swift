@@ -28,12 +28,12 @@ enum CoreKind: String, CaseIterable, Codable {
     var detail: String {
         switch self {
         case .singBox: return "当前内核 · VLESS Reality / Hysteria2 全覆盖"
-        case .mihomo: return "筹备中 · Clash 生态内核，下一阶段接入"
+        case .mihomo: return "Clash 生态内核 · 裁剪版，单活切换"
         }
     }
 
     /// 第一阶段只有 sing-box 真正可用；mihomo 入口先行、点了有明确说明。
-    var isAvailable: Bool { self == .singBox }
+    var isAvailable: Bool { true }
 
     /// 隧道扩展 bundleId 后缀，跟随主 App 当前 bundleId
     /// （全能签重签会改 bundleId，扩展随之变成 <新id><后缀>）。
@@ -216,7 +216,9 @@ struct SingBoxConfigBuilder: ConfigBuilder {
 /// 分流规则与 sing-box 同源翻译）。第一阶段不可用，返回 nil。
 struct MihomoConfigBuilder: ConfigBuilder {
     let core: CoreKind = .mihomo
-    func buildConfig(node: NodeModel, mode: RoutingMode) -> String? { nil }
+    func buildConfig(node: NodeModel, mode: RoutingMode) -> String? {
+        MihomoConfig.makeConfig(rawLink: node.rawLink, mode: mode.rawValue)
+    }
 }
 
 // MARK: CoreEngine：统一启动接口
@@ -263,7 +265,16 @@ struct MihomoEngine: CoreEngine {
     let builder: ConfigBuilder = MihomoConfigBuilder()
 
     func makeLaunchPlan(node: NodeModel, mode: RoutingMode,
-                        appBundleID: String) -> CoreLaunchPlan? { nil }
+                        appBundleID: String) -> CoreLaunchPlan? {
+        guard !node.rawLink.isEmpty,
+              let config = builder.buildConfig(node: node, mode: mode) else { return nil }
+        return CoreLaunchPlan(
+            core: kind,
+            providerBundleID: kind.providerBundleID(appBundleID: appBundleID),
+            serverAddress: node.address,
+            providerConfiguration: ["config": config, "nodeName": node.name],
+            nodeName: node.name)
+    }
 }
 
 enum CoreEngines {

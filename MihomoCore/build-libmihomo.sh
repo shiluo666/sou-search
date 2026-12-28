@@ -1,0 +1,38 @@
+#!/bin/bash
+# 在既有 build-proxy workflow 的 macOS runner 内、Xcode 编译 MihomoTunnel 前
+# 编裁剪版 Libmihomo.xcframework（不新增 workflow 文件）。
+set -euo pipefail
+cd "$(dirname "$0")"
+if [ -d Libmihomo.xcframework ]; then echo "Libmihomo already built"; exit 0; fi
+export GOPATH="$PWD/gopath" GOCACHE="$PWD/gocache" TMPDIR="$PWD/tmp"
+mkdir -p "$TMPDIR" "$GOPATH"
+go version
+if [ ! -d src ]; then
+  git clone --depth 1 --branch v1.19.36 https://github.com/MetaCubeX/mihomo.git src
+fi
+python3 trim.py src
+for f in src/adapter/parser.go src/adapter/outbound/options.go; do
+  grep -q fuyao_trim "$f" || { printf '//go:build !fuyao_trim\n\n' > /tmp/tagged.go && cat "$f" >> /tmp/tagged.go && mv /tmp/tagged.go "$f"; }
+done
+cp overlay/adapter/parser_trim.go src/adapter/parser_trim.go
+cp overlay/adapter/outbound/options_trim.go src/adapter/outbound/options_trim.go
+mkdir -p src/bind/libmihomo
+cp bind/main.go src/bind/libmihomo/main.go
+cat > src/bind/libmihomo/go.mod <<'EOF'
+module libmihomo
+
+go 1.24
+
+require github.com/metacubex/mihomo v1.19.36
+
+replace github.com/metacubex/mihomo => ../../
+EOF
+go install github.com/sagernet/gomobile/cmd/gomobile@latest
+export PATH="$GOPATH/bin:$PATH"
+gomobile init
+cd src/bind/libmihomo
+go mod tidy
+gomobile bind -target=ios -tags "with_gvisor fuyao_trim no_easytier no_naive no_tailscale no_zerotier" -ldflags="-s -w" -o ../../../Libmihomo.xcframework .
+cd ../../..
+ls -lh Libmihomo.xcframework
+du -sh Libmihomo.xcframework

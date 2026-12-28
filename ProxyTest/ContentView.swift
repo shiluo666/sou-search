@@ -964,7 +964,7 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
-                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6")]
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
                         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -2193,7 +2193,7 @@ struct ContentView: View {
                     }
                     rowDivider
                     iconRow(icon: "cpu", title: "内核选择",
-                            sub: "\(store.coreKind.displayName)（当前）· mihomo 筹备中") { showCorePicker = true }
+                            sub: "\(store.coreKind.displayName)（当前）· 双核可切换") { showCorePicker = true }
                     rowDivider
                     toggleRow(icon: "bolt", title: "自动选最快",
                               sub: "测速后自动切到延迟最低的节点",
@@ -2236,7 +2236,7 @@ struct ContentView: View {
                     rowDivider
                     iconRow(icon: "doc.plaintext", title: "开源声明",
                             sub: "基于开源内核深度定制，保留原许可证") {
-                        showToast("当前内核 sing-box（GPL-3.0），mihomo 筹备中")
+                        showToast("内核 sing-box / mihomo 均 GPL-3.0，可在内核选择里切换")
                     }
                     if store.session != nil {
                         rowDivider
@@ -2255,7 +2255,7 @@ struct ContentView: View {
     }
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7"
     }
 
     /// 上次账号刷新时间（session 落盘时刻），无记录不显示
@@ -2648,7 +2648,7 @@ struct CorePickerView: View {
                     .buttonStyle(FYPressStyle())
                 }
 
-                Text("扶摇的节点解析、分流规则与调度是自研统一层，内核可插拔；当前 sing-box 负责连接，mihomo 接入后可在同一节点列表里切换，订阅不用重拉。")
+                Text("扶摇的节点解析、分流规则与调度是自研统一层，内核可插拔；sing-box 与 mihomo 单活切换，同一节点列表、订阅不用重拉。切换后重新点连接生效。")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 4)
@@ -2656,10 +2656,10 @@ struct CorePickerView: View {
             }
             .padding(.horizontal, 14).padding(.top, 16)
         }
-        .alert("mihomo 筹备中", isPresented: $showMihomoInfo) {
+        .alert("内核说明", isPresented: $showMihomoInfo) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text("mihomo（Clash 生态内核）正在接入：需要单独编译内核并新增一个隧道扩展，真机内存压测通过后才会开放切换。现阶段请继续用 sing-box，节点和分流不受影响。")
+            Text("mihomo 为裁剪版 Clash 生态内核，独立隧道扩展单活运行。")
         }
     }
 }

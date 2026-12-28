@@ -11,6 +11,12 @@ if ! command -v go >/dev/null; then
   GO_BIN=$(ls -d /opt/hostedtoolcache/go/*/arm64/bin /opt/hostedtoolcache/go/*/x64/bin 2>/dev/null | tail -1 || true)
   [ -n "$GO_BIN" ] && export PATH="$GO_BIN:$PATH"
 fi
+if ! command -v go >/dev/null; then
+  ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && ARCH=amd64
+  curl -fsSL "https://go.dev/dl/go1.24.11.darwin-$ARCH.tar.gz" -o /tmp/go.tgz
+  mkdir -p /tmp/goroot && tar -xzf /tmp/go.tgz -C /tmp/goroot --strip-components=1
+  export PATH="/tmp/goroot/bin:$PATH"
+fi
 export GOPATH="$PWD/gopath" GOCACHE="$PWD/gocache" TMPDIR="$PWD/tmp"
 mkdir -p "$TMPDIR" "$GOPATH"
 go version

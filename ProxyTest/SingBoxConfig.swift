@@ -13,13 +13,28 @@ enum SingBoxConfig {
         // 国内主要域名兜底：规则集还没下载/下载失败时抖音微信等也直连
         // （2026-12-27 真机：rule 模式只有 .cn 直连，抖音 douyin.com 被送去
         // 日本节点刷不出来）。与 geosite-cn 并行，互不依赖。
-        let cnFallback = [".cn", "douyin.com", "snssdk.com", "byteimg.com",
-            "bytedance.com", "toutiao.com", "qq.com", "weixin.qq.com",
-            "taobao.com", "tmall.com", "alicdn.com", "jd.com", "bilibili.com",
-            "bilivideo.com", "163.com", "126.net", "baidu.com", "zhihu.com",
-            "xiaohongshu.com", "kuaishou.com", "pinduoduo.com", "alipay.com",
-            "amap.com", "weibo.com", "sina.com.cn", "sohu.com", "iqiyi.com",
-            "youku.com", "music.126.net", "douyinvod.com", "zjcdn.com"]
+        // v1.3.5 补齐国内主流应用域名（与 geosite-cn/geoip-cn 并行兜底，
+        // 规则集不可用时也不把国内应用送境外）：抖音/微信/QQ/淘宝京东拼多多/
+        // B站/小红书/快手/微博/知乎/百度/高德/美团饿了么/滴滴/12306/银行支付等。
+        let cnFallback = [".cn", "douyin.com", "douyinpic.com", "douyinvod.com",
+            "snssdk.com", "byteimg.com", "bytedance.com", "toutiao.com",
+            "zjcdn.com", "pstatp.com", "ixigua.com", "huoshan.com",
+            "qq.com", "weixin.qq.com", "wechat.com", "qpic.cn", "gtimg.com",
+            "taobao.com", "tmall.com", "alicdn.com", "alipay.com", "alipayobjects.com",
+            "jd.com", "360buyimg.com", "pinduoduo.com", "yangkeduo.com",
+            "bilibili.com", "bilivideo.com", "hdslb.com",
+            "163.com", "126.net", "music.126.net", "netease.com",
+            "baidu.com", "bdstatic.com", "zhihu.com", "xiaohongshu.com",
+            "xhscdn.com", "kuaishou.com", "gifshow.com", "amap.com",
+            "weibo.com", "sina.com.cn", "sinaimg.cn", "sohu.com",
+            "iqiyi.com", "youku.com", "mgtv.com", "tencent.com",
+            "meituan.com", "meituan.net", "dianping.com", "ele.me",
+            "didiglobal.com", "xiaojukeji.com", "12306.cn", "ctrip.com",
+            "qunar.com", "fliggy.com", "suning.com", "vip.com",
+            "douban.com", "csdn.net", "gitee.com", "mi.com", "huawei.com",
+            "apple.com.cn", "icloud.com.cn", "microsoft.com.cn",
+            "icbc.com.cn", "ccb.com", "abchina.com", "bankcomm.com",
+            "cmbchina.com", "pingan.com", "unionpay.com", "tenpay.com"]
         var dns: [String: Any] = [
             "servers": [
                 ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],

@@ -44,6 +44,7 @@ go install github.com/sagernet/gomobile/cmd/gomobile@latest
 export PATH="$GOPATH/bin:$PATH"
 gomobile init
 cd src/bind/libmihomo
+go get github.com/sagernet/gomobile/bind@latest
 go mod tidy
 gomobile bind -target=ios -tags "with_gvisor fuyao_trim no_easytier no_naive no_tailscale no_zerotier" -ldflags="-s -w" -o ../../../Libmihomo.xcframework .
 cd ../../..

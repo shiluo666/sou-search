@@ -76,14 +76,13 @@ struct FYGlass: ViewModifier {
         content
             .background {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    // 青绿玻璃染色：上透下沉，让光雾颜色留在卡片里
-                    LinearGradient(colors: [Color(red: 0.55, green: 1.0, blue: 0.88).opacity(0.10),
-                                            Color.white.opacity(0.03),
-                                            Color(red: 0.05, green: 0.35, blue: 0.26).opacity(0.10)],
+                    // 第三轮：暗色通透玻璃（不用 ultraThinMaterial，避免灰蒙蒙）
+                    LinearGradient(colors: [Color(red: 0.04, green: 0.16, blue: 0.12).opacity(0.55),
+                                            Color(red: 0.02, green: 0.09, blue: 0.07).opacity(0.62),
+                                            Color(red: 0.01, green: 0.05, blue: 0.04).opacity(0.68)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                     // 顶部镜面高光（柔和，不做硬斜切）
-                    LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.0)],
+                    LinearGradient(colors: [Color.white.opacity(0.10), Color.white.opacity(0.0)],
                                    startPoint: .top, endPoint: .center)
                 }
                 .clipShape(shape)
@@ -305,21 +304,21 @@ struct FYBackground: View {
                with: .color(Color(red: 0.008, green: 0.055, blue: 0.043)))
         // 远景光雾：大团、极慢、呼吸扩散（纵深底）
         mist(g, cx: w * (0.82 + 0.16 * sin(t * 0.11)), cy: h * (0.10 + 0.05 * cos(t * 0.09)),
-             rx: w * (0.78 + 0.10 * sin(t * 0.07)), ry: h * 0.26, alpha: 0.34,
+             rx: w * (0.78 + 0.10 * sin(t * 0.07)), ry: h * 0.26, alpha: 0.20,
              color: Color(red: 0.06, green: 0.55, blue: 0.41))
         mist(g, cx: w * (0.08 + 0.12 * cos(t * 0.08 + 1)), cy: h * (0.68 + 0.07 * sin(t * 0.10)),
-             rx: w * 0.72, ry: h * (0.30 + 0.05 * cos(t * 0.06)), alpha: 0.28,
+             rx: w * 0.72, ry: h * (0.30 + 0.05 * cos(t * 0.06)), alpha: 0.16,
              color: Color(red: 0.04, green: 0.42, blue: 0.33))
         mist(g, cx: w * (0.55 + 0.18 * sin(t * 0.06 + 2)), cy: h * (0.42 + 0.09 * cos(t * 0.075)),
-             rx: w * 0.66, ry: h * 0.24, alpha: 0.18,
+             rx: w * 0.66, ry: h * 0.24, alpha: 0.10,
              color: Color(red: 0.06, green: 0.55, blue: 0.41))
         // 中景极光光雾带：重叠柔光团沿慢速波形交错流动扩散，无描边无几何线
         aurora(g, size, t, baseY: 0.24, amp: 0.075, speed: 0.16, phase: 0,
-               alpha: 0.20, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+               alpha: 0.12, color: Color(red: 0.09, green: 0.75, blue: 0.57))
         aurora(g, size, t, baseY: 0.52, amp: 0.09, speed: 0.12, phase: 2.2,
-               alpha: 0.14, color: Color(red: 0.24, green: 0.90, blue: 0.66))
+               alpha: 0.08, color: Color(red: 0.24, green: 0.90, blue: 0.66))
         aurora(g, size, t, baseY: 0.80, amp: 0.06, speed: 0.19, phase: 4.4,
-               alpha: 0.15, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+               alpha: 0.09, color: Color(red: 0.09, green: 0.75, blue: 0.57))
         // 近景光雾点缀（较快、较亮，仍柔）
         mist(g, cx: w * (0.72 + 0.13 * cos(t * 0.17)), cy: h * (0.30 + 0.06 * sin(t * 0.21)),
              rx: w * 0.40, ry: h * 0.13, alpha: 0.16 + 0.05 * sin(t * 0.5),
@@ -327,6 +326,8 @@ struct FYBackground: View {
         mist(g, cx: w * (0.22 + 0.10 * sin(t * 0.15 + 3)), cy: h * (0.88 + 0.04 * cos(t * 0.18)),
              rx: w * 0.44, ry: h * 0.14, alpha: 0.12,
              color: Color(red: 0.24, green: 0.90, blue: 0.66))
+        // 右上弧形细光带（第三轮预览）：贝塞尔控制点随时间变形流动，细线+柔光
+        arcBand(g, size, t)
         // 近景粒子：少量细腻，速度/明暗各不一致
         for i in 0..<26 {
             let seed = Double(i + 1)
@@ -345,6 +346,19 @@ struct FYBackground: View {
         }
     }
 
+    private func arcBand(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
+        let w=size.width, h=size.height
+        let sway = CGFloat(sin(t*0.25))*18, lift = CGFloat(cos(t*0.18))*22
+        var path = Path()
+        path.move(to: CGPoint(x: w*0.18+sway*0.4, y: h*0.20+lift*0.5))
+        path.addCurve(to: CGPoint(x: w*1.08, y: h*0.015+lift*0.3),
+                      control1: CGPoint(x: w*0.52+sway, y: h*0.02+lift),
+                      control2: CGPoint(x: w*0.82, y: h*0.01+lift*0.6))
+        let c = Color(red:0.45, green:1.0, blue:0.85)
+        g.stroke(path, with: .color(c.opacity(0.10+0.04*sin(t*0.4))), style: StrokeStyle(lineWidth: 10, lineCap: .round))
+        g.stroke(path, with: .color(c.opacity(0.35+0.12*sin(t*0.4))), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        g.stroke(path, with: .color(Color.white.opacity(0.55)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+    }
     /// 椭圆柔光雾团（径向渐隐，边缘自然消散）
     private func mist(_ g: GraphicsContext, cx: CGFloat, cy: CGFloat,
                       rx: CGFloat, ry: CGFloat, alpha: Double, color: Color) {
@@ -1846,13 +1860,13 @@ struct ContentView: View {
                     Circle()
                         .fill(LinearGradient(
                             colors: vpn.isOn
-                                ? [FY.accent.opacity(0.30), FY.accentDeep.opacity(0.22)]
-                                : [Color.white.opacity(0.10), Color.white.opacity(0.03)],
+                                ? [Color(red:0.03,green:0.20,blue:0.15).opacity(0.85), Color(red:0.01,green:0.08,blue:0.06).opacity(0.90)]
+                                : [Color.white.opacity(0.08), Color.white.opacity(0.02)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 96, height: 96)
                         .fyGlassButton(cornerRadius: 48,
-                                       tint: vpn.isOn ? FY.accent : nil,
-                                       prominent: vpn.isOn, live: true)
+                                       tint: vpn.isOn ? FY.accentDeep : nil,
+                                       prominent: false, live: true)
                         .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
                         .overlay(
                             Ellipse().fill(RadialGradient(
@@ -1864,8 +1878,8 @@ struct ContentView: View {
                                 radius: 8, y: 5)
                     Image(systemName: "power")
                         .font(.system(size: 32, weight: .semibold))
-                        .foregroundColor(.white.opacity(vpn.isOn ? 1 : 0.85))
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+                        .foregroundColor(vpn.isOn ? FY.accentSoft : .white.opacity(0.85))
+                        .shadow(color: FY.accent.opacity(vpn.isOn ? 0.9 : 0), radius: 12, y: 0)
                 }
                 .frame(width: 146, height: 146)
                 .contentShape(Circle())

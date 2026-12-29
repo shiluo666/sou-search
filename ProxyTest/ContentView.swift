@@ -273,19 +273,26 @@ struct FYBackground: View {
     @State private var breathe = false    // 局部光晕呼吸
 
     var body: some View {
-        ZStack {
-            staticBase
-            if !reduceMotion {
-                auroraLayer
-                breathingGlow
-                particleLayer
+        // 必须用 GeometryReader 把背景锁死在屏幕尺寸内并裁剪：
+        // 极光光带宽 560pt 若直接放进 ZStack，会把父 ZStack 撑宽到
+        // 超出屏幕，前景卡片跟着溢出左右裁切（v1.3.8 真机问题）。
+        GeometryReader { geo in
+            ZStack {
+                staticBase
+                if !reduceMotion {
+                    auroraLayer
+                    breathingGlow
+                    particleLayer
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .onAppear {
             guard !reduceMotion, !drift else { return }
-            withAnimation(.easeInOut(duration: 24).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) {
                 drift = true
             }
             withAnimation(.easeInOut(duration: 8).repeatForever(autoreverses: true)) {
@@ -329,19 +336,19 @@ struct FYBackground: View {
         ZStack {
             ribbon(colors: [Color(red: 0.18, green: 0.90, blue: 0.66),
                             Color(red: 0.10, green: 0.75, blue: 0.62)],
-                   width: 560, height: 190, opacity: 0.30)
+                   width: 620, height: 240, opacity: 0.58)
                 .rotationEffect(.degrees(drift ? -14 : -22))
-                .offset(x: drift ? 70 : -120, y: drift ? -300 : -360)
+                .offset(x: drift ? 110 : -160, y: drift ? -260 : -380)
             ribbon(colors: [Color(red: 0.35, green: 0.97, blue: 0.81),
                             Color(red: 0.16, green: 0.80, blue: 0.72)],
-                   width: 480, height: 150, opacity: 0.20)
+                   width: 540, height: 200, opacity: 0.42)
                 .rotationEffect(.degrees(drift ? 16 : 8))
-                .offset(x: drift ? -90 : 110, y: drift ? -60 : 10)
+                .offset(x: drift ? -130 : 150, y: drift ? -40 : 40)
             ribbon(colors: [Color(red: 0.12, green: 0.72, blue: 0.55),
                             Color(red: 0.20, green: 0.88, blue: 0.70)],
-                   width: 520, height: 170, opacity: 0.18)
+                   width: 580, height: 220, opacity: 0.40)
                 .rotationEffect(.degrees(drift ? -10 : -18))
-                .offset(x: drift ? 100 : -80, y: drift ? 320 : 260)
+                .offset(x: drift ? 140 : -120, y: drift ? 300 : 220)
         }
     }
 
@@ -349,18 +356,18 @@ struct FYBackground: View {
                         opacity: Double) -> some View {
         Ellipse()
             .fill(LinearGradient(colors: [colors[0].opacity(opacity),
-                                          colors[1].opacity(opacity * 0.45),
+                                          colors[1].opacity(opacity * 0.65),
                                           .clear],
                                  startPoint: .leading, endPoint: .trailing))
             .frame(width: width, height: height)
-            .blur(radius: 52)
+            .blur(radius: 36)
     }
 
     // 光晕呼吸：左上局部光晕 8 秒缓慢明暗/缩放，卡片文字不跟着闪
     private var breathingGlow: some View {
         Circle()
             .fill(RadialGradient(colors: [Color(red: 0.18, green: 0.90, blue: 0.66)
-                                            .opacity(breathe ? 0.20 : 0.10), .clear],
+                                            .opacity(breathe ? 0.32 : 0.16), .clear],
                                  center: .center, startRadius: 0, endRadius: 230))
             .frame(width: 460, height: 460)
             .scaleEffect(breathe ? 1.12 : 0.94)

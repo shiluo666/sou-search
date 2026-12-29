@@ -277,10 +277,10 @@ struct FYBackground: View {
                                         Color(red: 0.004, green: 0.032, blue: 0.026)],
                                startPoint: .top, endPoint: .bottom)
                 if reduceMotion {
-                    Canvas { g, size in draw(g, size, 0) }
+                    Canvas(opaque: true) { g, size in draw(g, size, 0) }
                 } else {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
-                        Canvas { g, size in
+                        Canvas(opaque: true) { g, size in
                             draw(g, size, ctx.date.timeIntervalSinceReferenceDate)
                         }
                     }
@@ -295,6 +295,7 @@ struct FYBackground: View {
 
     private func draw(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
+        g.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(Color(red: 0.008, green: 0.052, blue: 0.040)))
         // 远景光雾：大团柔光缓慢移动扩散（最慢层）
         mist(g, cx: w * (0.78 + 0.10 * sin(t * 0.045)), cy: h * (0.16 + 0.05 * cos(t * 0.038)),
              r: w * (0.85 + 0.12 * sin(t * 0.03)), alpha: 0.20)

@@ -12,8 +12,8 @@ import UIKit
 
 enum FY {
     static let bg = Color(red: 0.016, green: 0.071, blue: 0.051)        // #04120D
-    static let panel = Color.white.opacity(0.07)
-    static let panel2 = Color.white.opacity(0.10)
+    static let panel = Color(red: 0.035, green: 0.13, blue: 0.10).opacity(0.78)
+    static let panel2 = Color(red: 0.05, green: 0.17, blue: 0.13).opacity(0.85)
     static let line = Color.white.opacity(0.20)
     static let accent = Color(red: 0.243, green: 0.902, blue: 0.659)    // #3EE6A8
     static let accentDeep = Color(red: 0.090, green: 0.710, blue: 0.498) // #17B57F
@@ -261,28 +261,29 @@ struct FuyaoLogoView: View {
     }()
 }
 
-/// 三页共用动态背景（v1.3.8）：mainView 只挂一份，切换 首页/节点/我的
-/// 只换前景页，背景层不重建，动画连续不闪烁不重置。
-/// 构成：静态深翡翠底（一次光栅化）+ 极光光带（模糊形状的合成层动画，
-/// 只动 transform/opacity，不逐帧重绘）+ 粒子/流光（TimelineView 20fps
-/// Canvas 只画小圆和一条光线）+ 光晕呼吸。尊重系统「减少动态效果」：
-/// 开启时只显示静态底。背景层 allowsHitTesting(false)，不挡点击/滑动。
+/// 三页共用真动态背景（v1.4.0）：mainView 只挂一份，切换只换前景。
+/// 按参考图：背景暗、弧形细光带、重点发光。运动方式是真变形——
+/// Canvas 每帧用随时间变化的贝塞尔控制点重绘弧带，位置/弯曲/宽度
+/// 连续变化；远景光雾缓慢移动扩散；近景少量粒子漂浮；三层不同速度。
+/// GeometryReader 锁屏尺寸+裁剪，防撑宽溢出（v1.3.8 真机问题）。
 struct FYBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drift = false      // 极光光带缓慢流动
-    @State private var breathe = false    // 局部光晕呼吸
 
     var body: some View {
-        // 必须用 GeometryReader 把背景锁死在屏幕尺寸内并裁剪：
-        // 极光光带宽 560pt 若直接放进 ZStack，会把父 ZStack 撑宽到
-        // 超出屏幕，前景卡片跟着溢出左右裁切（v1.3.8 真机问题）。
         GeometryReader { geo in
             ZStack {
-                staticBase
-                if !reduceMotion {
-                    auroraLayer
-                    breathingGlow
-                    particleLayer
+                LinearGradient(colors: [Color(red: 0.012, green: 0.075, blue: 0.058),
+                                        Color(red: 0.008, green: 0.052, blue: 0.040),
+                                        Color(red: 0.004, green: 0.032, blue: 0.026)],
+                               startPoint: .top, endPoint: .bottom)
+                if reduceMotion {
+                    Canvas { g, size in draw(g, size, 0) }
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                        Canvas { g, size in
+                            draw(g, size, ctx.date.timeIntervalSinceReferenceDate)
+                        }
+                    }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -290,148 +291,79 @@ struct FYBackground: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .onAppear {
-            guard !reduceMotion, !drift else { return }
-            withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) {
-                drift = true
-            }
-            withAnimation(.easeInOut(duration: 8).repeatForever(autoreverses: true)) {
-                breathe = true
-            }
+    }
+
+    private func draw(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
+        let w = size.width, h = size.height
+        // 远景光雾：大团柔光缓慢移动扩散（最慢层）
+        mist(g, cx: w * (0.78 + 0.10 * sin(t * 0.045)), cy: h * (0.16 + 0.05 * cos(t * 0.038)),
+             r: w * (0.85 + 0.12 * sin(t * 0.03)), alpha: 0.20)
+        mist(g, cx: w * (0.12 + 0.08 * cos(t * 0.032)), cy: h * (0.72 + 0.06 * sin(t * 0.041)),
+             r: w * (0.75 + 0.10 * cos(t * 0.027)), alpha: 0.13)
+        mist(g, cx: w * (0.55 + 0.12 * sin(t * 0.025 + 2)), cy: h * (0.45 + 0.08 * cos(t * 0.03 + 1)),
+             r: w * 0.65, alpha: 0.08)
+        // 中景弧形光带：控制点随时间变形，细亮芯+柔光晕（参考图右上斜弧）
+        arcBand(g, size, t, baseY: 0.30, amp: 0.10, speed: 0.055, phase: 0,
+                coreAlpha: 0.85, glowAlpha: 0.30, coreWidth: 2.2)
+        arcBand(g, size, t, baseY: 0.58, amp: 0.08, speed: 0.042, phase: 2.4,
+                coreAlpha: 0.45, glowAlpha: 0.18, coreWidth: 1.6)
+        arcBand(g, size, t, baseY: 0.86, amp: 0.07, speed: 0.065, phase: 4.6,
+                coreAlpha: 0.35, glowAlpha: 0.14, coreWidth: 1.4)
+        // 近景粒子：极少极细，漂浮闪烁（最快层，仍慢）
+        for i in 0..<18 {
+            let seed = Double(i + 1)
+            let bx = frac(sin(seed * 12.9898) * 43758.5453)
+            let by = frac(sin(seed * 78.233) * 12543.123)
+            let x = bx * w + sin(t * 0.13 + seed * 1.7) * 14
+            let y = by * h + cos(t * 0.10 + seed * 2.2) * 18
+            let tw = 0.5 + 0.5 * sin(t * 0.6 + seed * 3.1)
+            let r = 0.7 + bx * 1.1
+            let c = Color(red: 0.45, green: 0.98, blue: 0.85)
+            g.fill(Path(ellipseIn: CGRect(x: x - r * 3, y: y - r * 3, width: r * 6, height: r * 6)),
+                   with: .color(c.opacity(0.05 + tw * 0.08)))
+            g.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                   with: .color(c.opacity(0.25 + tw * 0.45)))
         }
     }
 
-    // 静态底：原深墨绿渐变 + 光晕 + 风曲线，一次光栅化零逐帧成本
-    private var staticBase: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.039, green: 0.165, blue: 0.118),
-                                    Color(red: 0.024, green: 0.102, blue: 0.071),
-                                    Color(red: 0.012, green: 0.063, blue: 0.043),
-                                    Color(red: 0.008, green: 0.043, blue: 0.031)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            glow(Color(red: 0.180, green: 0.902, blue: 0.659), 420, -180, -160, 0.36)
-            glow(Color(red: 0.220, green: 0.741, blue: 0.973), 380, 190, 30, 0.24)
-            glow(Color(red: 1.0, green: 0.745, blue: 0.353), 340, -170, 370, 0.16)
-            glow(Color(red: 0.545, green: 0.361, blue: 0.965), 320, 180, 420, 0.14)
-            GeometryReader { geo in
-                Path { path in
-                    let w = geo.size.width, h = geo.size.height
-                    for fy in [0.16, 0.26, 0.62, 0.72] {
-                        let y = h * fy
-                        path.move(to: CGPoint(x: -40, y: y))
-                        path.addCurve(to: CGPoint(x: w + 40, y: y - 18),
-                                      control1: CGPoint(x: w * 0.3, y: y - 56),
-                                      control2: CGPoint(x: w * 0.62, y: y + 62))
-                    }
-                }
-                .stroke(Color.white.opacity(0.06), lineWidth: 1.4)
-            }
+    private func mist(_ g: GraphicsContext, cx: CGFloat, cy: CGFloat, r: CGFloat, alpha: Double) {
+        let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+        g.fill(Path(ellipseIn: rect), with: .radialGradient(
+            Gradient(colors: [Color(red: 0.10, green: 0.65, blue: 0.50).opacity(alpha), .clear]),
+            center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: r))
+    }
+
+    /// 一条弧带：起点左下、终点右上，两个控制点随时间正弦变形，
+    /// 弯曲程度和位置连续变化；多层描边做出细芯+光晕，横向渐隐。
+    private func arcBand(_ g: GraphicsContext, _ size: CGSize, _ t: Double,
+                         baseY: CGFloat, amp: CGFloat, speed: Double, phase: Double,
+                         coreAlpha: Double, glowAlpha: Double, coreWidth: CGFloat) {
+        let w = size.width, h = size.height
+        let sway = CGFloat(sin(t * speed * 6.28 + phase))
+        let sway2 = CGFloat(cos(t * speed * 4.4 + phase * 1.7))
+        let breathe = 0.75 + 0.25 * sin(t * 0.35 + phase)   // 光晕呼吸
+        var path = Path()
+        path.move(to: CGPoint(x: -w * 0.15, y: h * (baseY + amp * 0.9) + sway2 * 22))
+        path.addCurve(to: CGPoint(x: w * 1.15, y: h * (baseY - amp * 1.5) + sway * 26),
+                      control1: CGPoint(x: w * (0.30 + 0.07 * sway), y: h * (baseY + amp * sway2)),
+                      control2: CGPoint(x: w * (0.72 - 0.06 * sway2), y: h * (baseY - amp * (0.6 + 0.5 * sway))))
+        let mint = Color(red: 0.35, green: 0.97, blue: 0.81)
+        let teal = Color(red: 0.10, green: 0.80, blue: 0.62)
+        func grad(_ a: Double) -> GraphicsContext.Shading {
+            .linearGradient(Gradient(colors: [.clear, teal.opacity(a * 0.7),
+                                              mint.opacity(a), .clear]),
+                            startPoint: CGPoint(x: 0, y: h * baseY),
+                            endPoint: CGPoint(x: w, y: h * (baseY - amp)))
         }
-        .drawingGroup()
-    }
-
-    // 极光光带：三条大椭圆光带大模糊后只做位移/旋转/透明度动画，
-    // 形状柔和无硬边，流动周期 24 秒往返，克制不抢前景。
-    private var auroraLayer: some View {
-        ZStack {
-            ribbon(colors: [Color(red: 0.18, green: 0.90, blue: 0.66),
-                            Color(red: 0.10, green: 0.75, blue: 0.62)],
-                   width: 620, height: 240, opacity: 0.58)
-                .rotationEffect(.degrees(drift ? -14 : -22))
-                .offset(x: drift ? 110 : -160, y: drift ? -260 : -380)
-            ribbon(colors: [Color(red: 0.35, green: 0.97, blue: 0.81),
-                            Color(red: 0.16, green: 0.80, blue: 0.72)],
-                   width: 540, height: 200, opacity: 0.42)
-                .rotationEffect(.degrees(drift ? 16 : 8))
-                .offset(x: drift ? -130 : 150, y: drift ? -40 : 40)
-            ribbon(colors: [Color(red: 0.12, green: 0.72, blue: 0.55),
-                            Color(red: 0.20, green: 0.88, blue: 0.70)],
-                   width: 580, height: 220, opacity: 0.40)
-                .rotationEffect(.degrees(drift ? -10 : -18))
-                .offset(x: drift ? 140 : -120, y: drift ? 300 : 220)
-        }
-    }
-
-    private func ribbon(colors: [Color], width: CGFloat, height: CGFloat,
-                        opacity: Double) -> some View {
-        Ellipse()
-            .fill(LinearGradient(colors: [colors[0].opacity(opacity),
-                                          colors[1].opacity(opacity * 0.65),
-                                          .clear],
-                                 startPoint: .leading, endPoint: .trailing))
-            .frame(width: width, height: height)
-            .blur(radius: 36)
-    }
-
-    // 光晕呼吸：左上局部光晕 8 秒缓慢明暗/缩放，卡片文字不跟着闪
-    private var breathingGlow: some View {
-        Circle()
-            .fill(RadialGradient(colors: [Color(red: 0.18, green: 0.90, blue: 0.66)
-                                            .opacity(breathe ? 0.32 : 0.16), .clear],
-                                 center: .center, startRadius: 0, endRadius: 230))
-            .frame(width: 460, height: 460)
-            .scaleEffect(breathe ? 1.12 : 0.94)
-            .offset(x: -150, y: -280)
-    }
-
-    // 粒子 + 流光：20fps Canvas，30 颗微光粒子缓慢漂浮闪烁；
-    // 流光每 16 秒掠过一次（可见约 3 秒），其余时间不出现。
-    private var particleLayer: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
-            Canvas { g, size in
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                for i in 0..<30 {
-                    let seed = Double(i + 1)
-                    let bx = frac(sin(seed * 12.9898) * 43758.5453)
-                    let by = frac(sin(seed * 78.233) * 12543.123)
-                    let phase = seed * 1.7
-                    let x = bx * size.width + sin(t * 0.11 + phase) * 16
-                    let y = by * size.height + cos(t * 0.09 + phase * 1.3) * 20
-                    let twinkle = 0.5 + 0.5 * sin(t * (0.5 + bx * 0.7) + phase * 2.1)
-                    let alpha = 0.12 + twinkle * 0.45
-                    let r = 0.8 + bx * 1.5
-                    let color = i % 3 == 0
-                        ? Color(red: 0.35, green: 0.97, blue: 0.81)
-                        : Color(red: 0.18, green: 0.90, blue: 0.66)
-                    g.fill(Path(ellipseIn: CGRect(x: x - r * 3, y: y - r * 3,
-                                                  width: r * 6, height: r * 6)),
-                           with: .color(color.opacity(alpha * 0.16)))
-                    g.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r,
-                                                  width: r * 2, height: r * 2)),
-                           with: .color(color.opacity(alpha)))
-                }
-                // 流光：16 秒周期里 0.58~0.76 段斜掠而过，柔和渐隐
-                let cycle = t.truncatingRemainder(dividingBy: 16) / 16
-                if cycle > 0.58 && cycle < 0.76 {
-                    let p = (cycle - 0.58) / 0.18
-                    let fade = sin(p * .pi)
-                    let cx = -size.width * 0.3 + p * size.width * 1.6
-                    var path = Path()
-                    path.move(to: CGPoint(x: cx - 90, y: size.height * 0.78))
-                    path.addQuadCurve(to: CGPoint(x: cx + 130, y: size.height * 0.18),
-                                      control: CGPoint(x: cx + 30, y: size.height * 0.42))
-                    g.stroke(path, with: .linearGradient(
-                        Gradient(colors: [.clear,
-                                          Color(red: 0.35, green: 0.97, blue: 0.81)
-                                            .opacity(0.20 * fade),
-                                          .clear]),
-                        startPoint: CGPoint(x: cx - 90, y: size.height * 0.78),
-                        endPoint: CGPoint(x: cx + 130, y: size.height * 0.18)),
-                        style: StrokeStyle(lineWidth: 26, lineCap: .round))
-                }
-            }
-        }
+        g.stroke(path, with: grad(glowAlpha * breathe),
+                 style: StrokeStyle(lineWidth: 46, lineCap: .round))
+        g.stroke(path, with: grad(glowAlpha * 1.5 * breathe),
+                 style: StrokeStyle(lineWidth: 16, lineCap: .round))
+        g.stroke(path, with: grad(coreAlpha * breathe),
+                 style: StrokeStyle(lineWidth: coreWidth, lineCap: .round))
     }
 
     private func frac(_ v: Double) -> Double { v - floor(v) }
-
-    private func glow(_ color: Color, _ size: CGFloat, _ x: CGFloat, _ y: CGFloat, _ opacity: Double) -> some View {
-        Circle()
-            .fill(RadialGradient(colors: [color.opacity(opacity), color.opacity(opacity * 0.3), .clear],
-                                 center: .center, startRadius: 0, endRadius: size / 2))
-            .frame(width: size, height: size)
-            .offset(x: x, y: y)
-    }
 }
 
 // MARK: - 日志

@@ -484,6 +484,12 @@ final class Store: ObservableObject {
     private let d = UserDefaults.standard
 
     init() {
+        // 自动模式每次启动回 sing-box：上次试运行 mihomo 失败落盘的
+        // coreEngine=mihomo 不能把用户永久卡在连不上的内核（v1.4.3 修复）。
+        if autoCore, CoreSelector.current != .singBox {
+            CoreSelector.current = .singBox
+            coreKind = .singBox
+        }
         if let data = d.data(forKey: "nodes.v2"),
            let list = try? JSONDecoder().decode([NodeItem].self, from: data) {
             nodes = list
@@ -554,7 +560,7 @@ final class Store: ObservableObject {
     func setAutoCore(_ v: Bool) {
         autoCore = v
         d.set(v, forKey: "coreAuto")
-        LogStore.shared.add(v ? "内核自动切换已开（默认 sing-box，连续两次判定差切另一内核试）" : "内核手动锁定：\(coreKind.displayName)，不自动切换")
+        LogStore.shared.add(v ? "内核自动切换已开（默认 sing-box，三次双端点全失败才切另一内核试）" : "内核手动锁定：\(coreKind.displayName)，不自动切换")
     }
     func clearManualNodes() {
         nodes.removeAll { !$0.isFuyao }
@@ -894,8 +900,8 @@ final class VPNManager: ObservableObject {
     private let connectedSinceKey = "vpn.connectedSince"
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
-    // 自动切换内核：默认 sing-box，连续两次判定差（观察≥1分钟）切另一内核试，
-    // 好留不好切回，冷却5分钟防横跳；手动锁定时不自动切。
+    // 自动切换内核：默认 sing-box，双端点三次全失败（跨度≥90秒）切另一内核试，
+    // 试运行失败立即切回、冷却10分钟防横跳；手动锁定时不自动切。
     private var lastNode: NodeItem?
     private var lastMode: String = "rule"
     private var monitorTimer: Timer?
@@ -907,6 +913,7 @@ final class VPNManager: ObservableObject {
     private var probing = false
     private var prewarmedConfigs: [String: String] = [:]
     private var switchStartedAt: Date?
+    private var startGeneration = 0
 
     var isOn: Bool { pendingStart || status == .connected || status == .connecting || status == .reasserting }
     var statusText: String {
@@ -923,6 +930,9 @@ final class VPNManager: ObservableObject {
     }
 
     init() {
+        if autoCoreEnabled, CoreSelector.current != .singBox {
+            CoreSelector.current = .singBox
+        }
         let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
         if stored > 0 { connectedSince = Date(timeIntervalSince1970: stored) }
         observer = NotificationCenter.default.addObserver(
@@ -959,6 +969,16 @@ final class VPNManager: ObservableObject {
         }
         if (old == .connecting || old == .reasserting) && status == .disconnected {
             pendingStart = false
+            // 试运行/自动模式下非 sing-box 连接失败：立即切回 sing-box，
+            // 不等试运行满60秒、不受冷却限制（v1.4.2 卡死根因之一）。
+            if autoCoreEnabled, CoreSelector.current != .singBox, lastNode != nil {
+                LogStore.shared.add("自动切换：\(CoreSelector.current.displayName) 连接失败，立即切回 sing-box")
+                message = "mihomo 连接失败，已自动切回 sing-box 重连…"
+                trialCore = nil; trialSince = nil; badCount = 0; firstBadAt = nil
+                cooldownUntil = Date().addingTimeInterval(600)
+                switchCore(to: .singBox)
+                return
+            }
             noteCoreBad(reason: "连接/重连失败")
             message = "连接失败，正在读取隧道错误…"
             // 读系统记录的断开错误：扩展失败时把 stage 写进 NSError 回传，
@@ -1057,11 +1077,27 @@ final class VPNManager: ObservableObject {
         }
         // 立即进入连接中状态，不等 loadAll/save/load 三段回调才动界面
         pendingStart = true
+        startGeneration += 1
+        let generation = startGeneration
         if let node { message = "正在连接「\(node.name)」" }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
-            guard let self, self.pendingStart, self.status != .connected,
-                  self.status != .connecting, self.status != .reasserting else { return }
-            self.pendingStart = false
+        // 连接看门狗：20秒未连上（含扩展无响应一直 connecting）就处置，
+        // 自动模式下 mihomo 直接切回 sing-box，不再无限「连接中」。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, generation == self.startGeneration,
+                  self.pendingStart, self.status != .connected else { return }
+            if self.autoCoreEnabled, CoreSelector.current != .singBox, self.lastNode != nil {
+                LogStore.shared.add("自动切换：\(CoreSelector.current.displayName) 20秒未连上（扩展可能无响应），切回 sing-box")
+                self.message = "mihomo 未响应，已自动切回 sing-box 重连…"
+                self.trialCore = nil; self.trialSince = nil
+                self.badCount = 0; self.firstBadAt = nil
+                self.cooldownUntil = Date().addingTimeInterval(600)
+                self.switchCore(to: .singBox)
+            } else {
+                self.pendingStart = false
+                self.manager?.connection.stopVPNTunnel()
+                self.message = "连接超时（20秒未连上），请重试或换节点"
+                LogStore.shared.add(self.message)
+            }
         }
         let proceed: ([NETunnelProviderManager]?) -> Void = { [weak self] managers in
             // 配置生成挪到后台队列：点连接瞬间主线程只置 pendingStart，
@@ -1212,52 +1248,62 @@ final class VPNManager: ObservableObject {
     private func probeCore() {
         guard autoCoreEnabled, status == .connected, !probing else { return }
         probing = true
+        // 双端点探测：任一通就算通；延迟高只记录、永不判差。
+        // v1.4.2 单端点 gstatic + >1500ms 判差，4G 下误判切核。
+        let urls = ["https://www.gstatic.com/generate_204",
+                    "https://cp.cloudflare.com/generate_204"]
         let begin = Date()
-        var req = URLRequest(url: URL(string: "https://www.gstatic.com/generate_204")!, timeoutInterval: 6)
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.probing = false
-                let ms = Int(Date().timeIntervalSince(begin) * 1000)
-                let ok = err == nil && (resp as? HTTPURLResponse)?.statusCode == 204
-                if ok && ms <= 1500 {
-                    self.badCount = 0; self.firstBadAt = nil
-                    if let trial = self.trialCore, let since = self.trialSince,
-                       Date().timeIntervalSince(since) >= 60 {
-                        LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
-                        self.trialCore = nil; self.trialSince = nil
+        var remaining = urls.count
+        var anyOK = false
+        for u in urls {
+            var req = URLRequest(url: URL(string: u)!, timeoutInterval: 6)
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if err == nil, (resp as? HTTPURLResponse)?.statusCode == 204 { anyOK = true }
+                    remaining -= 1
+                    guard remaining == 0 else { return }
+                    self.probing = false
+                    let ms = Int(Date().timeIntervalSince(begin) * 1000)
+                    if anyOK {
+                        self.badCount = 0; self.firstBadAt = nil
+                        if let trial = self.trialCore, let since = self.trialSince,
+                           Date().timeIntervalSince(since) >= 60 {
+                            LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
+                            self.trialCore = nil; self.trialSince = nil
+                        }
+                    } else {
+                        self.noteCoreBad(reason: "双端点探测均失败")
                     }
-                } else {
-                    self.noteCoreBad(reason: ok ? "延迟过高 \(ms)ms" : "探测超时/失败")
                 }
-            }
-        }.resume()
+            }.resume()
+        }
     }
     private func noteCoreBad(reason: String) {
         guard autoCoreEnabled, lastNode != nil else { return }
-        // 试运行内核也差：切回原内核
-        if let trial = trialCore, let since = trialSince,
-           Date().timeIntervalSince(since) >= 60 {
+        // 试运行内核判定差：立即切回，不等满60秒
+        if let trial = trialCore {
             let back: CoreKind = trial == .mihomo ? .singBox : .mihomo
             trialCore = nil; trialSince = nil; badCount = 0; firstBadAt = nil
-            cooldownUntil = Date().addingTimeInterval(300)
-            LogStore.shared.add("自动切换：\(trial.displayName) 试运行仍差（\(reason)），切回 \(back.displayName)，冷却5分钟")
+            cooldownUntil = Date().addingTimeInterval(600)
+            LogStore.shared.add("自动切换：\(trial.displayName) 试运行判定差（\(reason)），立即切回 \(back.displayName)，冷却10分钟")
             switchCore(to: back)
             return
         }
         if firstBadAt == nil { firstBadAt = Date() }
         badCount += 1
-        LogStore.shared.add("内核监测判定差 \(badCount)/2：\(reason)（当前 \(CoreSelector.current.displayName)）")
-        guard badCount >= 2, let first = firstBadAt,
-              Date().timeIntervalSince(first) >= 60,
+        LogStore.shared.add("内核监测判定差 \(badCount)/3：\(reason)（当前 \(CoreSelector.current.displayName)）")
+        // 三次双端点全失败、跨度≥90秒才切，防单次网络抖动误判
+        guard badCount >= 3, let first = firstBadAt,
+              Date().timeIntervalSince(first) >= 90,
               Date() >= cooldownUntil else { return }
         let cur = CoreSelector.current
         let next: CoreKind = cur == .singBox ? .mihomo : .singBox
         badCount = 0; firstBadAt = nil
         trialCore = next; trialSince = Date()
-        cooldownUntil = Date().addingTimeInterval(300)
-        LogStore.shared.add("自动切换：\(cur.displayName) 连续两次判定差，切 \(next.displayName) 试运行")
+        cooldownUntil = Date().addingTimeInterval(600)
+        LogStore.shared.add("自动切换：\(cur.displayName) 三次判定差，切 \(next.displayName) 试运行")
         message = "当前内核不稳定，自动切换到 \(next.displayName) 试运行…"
         switchCore(to: next)
     }
@@ -2840,7 +2886,7 @@ struct CorePickerView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("自动切换（推荐）").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                            Text("默认 sing-box；连续两次判定差（观察≥1分钟）切 mihomo 试，好留不好切回，冷却防横跳")
+                            Text("默认 sing-box；双端点三次全失败（跨度≥90秒）才切 mihomo 试，失败立即切回 sing-box")
                                 .font(.system(size: 11)).foregroundColor(FY.muted).multilineTextAlignment(.leading)
                         }
                         Spacer()

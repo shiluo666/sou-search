@@ -436,6 +436,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProxyTest/ProxyTest.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ProxyTest/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
@@ -466,6 +467,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProxyTest/ProxyTest.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ProxyTest/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
@@ -495,6 +497,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProxyTunnel/ProxyTunnel.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ProxyTunnel/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
@@ -526,6 +529,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProxyTunnel/ProxyTunnel.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ProxyTunnel/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
@@ -557,6 +561,7 @@
 				CODE_SIGN_ENTITLEMENTS = MihomoTunnel/MihomoTunnel.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/MihomoCore/Frameworks",
@@ -597,6 +602,7 @@
 				CODE_SIGN_ENTITLEMENTS = MihomoTunnel/MihomoTunnel.entitlements;
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 36;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/MihomoCore/Frameworks",

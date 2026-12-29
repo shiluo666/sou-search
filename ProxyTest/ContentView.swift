@@ -67,33 +67,38 @@ struct FYGlass: ViewModifier {
         }
     }
 
-    // 普通卡片：静态渐变 + 高光描边模拟玻璃，无实时模糊、无大阴影，
-    // 滚动时零离屏渲染，观感保留、流畅优先。
+    // 普通卡片（第二轮）：真背景模糊 + 高通透渐变 + 边缘高光 + 内发光。
+    // ultraThinMaterial 让后面流动的光雾透进来并被柔化，不再是灰色半透明矩形；
+    // 不叠大阴影控制离屏成本，背景 Canvas 30fps 下真机以流畅为验收。
     @ViewBuilder
     private func lightGlass(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
                 ZStack {
-                    // 透光底：上亮下透，让后面的光晕色透进来
-                    LinearGradient(colors: [Color.white.opacity(0.10),
+                    Rectangle().fill(.ultraThinMaterial)
+                    // 青绿玻璃染色：上透下沉，让光雾颜色留在卡片里
+                    LinearGradient(colors: [Color(red: 0.55, green: 1.0, blue: 0.88).opacity(0.10),
                                             Color.white.opacity(0.03),
-                                            Color.white.opacity(0.06)],
+                                            Color(red: 0.05, green: 0.35, blue: 0.26).opacity(0.10)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
-                    // 顶部镜面高光带（静态，模拟玻璃上沿反光）
-                    LinearGradient(colors: [Color.white.opacity(0.20), Color.white.opacity(0.0)],
+                    // 顶部镜面高光（柔和，不做硬斜切）
+                    LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.0)],
                                    startPoint: .top, endPoint: .center)
-                    // 斜向流光（静态斜切亮带，模拟折射光泽）
-                    LinearGradient(colors: [Color.clear, Color.white.opacity(0.07), Color.clear],
-                                   startPoint: UnitPoint(x: 0.1, y: 0),
-                                   endPoint: UnitPoint(x: 0.75, y: 1))
                 }
                 .clipShape(shape)
             }
-            .overlay(shape.stroke(
-                LinearGradient(colors: [Color.white.opacity(0.50), Color.white.opacity(0.12),
-                                        Color.white.opacity(0.24)],
+            // 内发光：内缩一圈的柔描边
+            .overlay(shape.inset(by: 1).stroke(
+                LinearGradient(colors: [Color(red: 0.62, green: 1.0, blue: 0.88).opacity(0.22),
+                                        Color.clear,
+                                        Color(red: 0.24, green: 0.90, blue: 0.66).opacity(0.10)],
                                startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .overlay(shape.stroke(
+                LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.14),
+                                        Color.white.opacity(0.28)],
+                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
     }
 }
 
@@ -261,19 +266,20 @@ struct FuyaoLogoView: View {
     }()
 }
 
-/// 三页共用真动态背景（v1.4.0）：mainView 只挂一份，切换只换前景。
-/// 按参考图：背景暗、弧形细光带、重点发光。运动方式是真变形——
-/// Canvas 每帧用随时间变化的贝塞尔控制点重绘弧带，位置/弯曲/宽度
-/// 连续变化；远景光雾缓慢移动扩散；近景少量粒子漂浮；三层不同速度。
-/// GeometryReader 锁屏尺寸+裁剪，防撑宽溢出（v1.3.8 真机问题）。
+/// 三页共用真动态背景（第二轮）：mainView 只挂一份，切换只换前景、动画连续。
+/// 移除几何斜线/规则光带：多层半透明青绿光雾（远景大团慢移扩散、
+/// 中景极光光雾带由重叠柔光团沿慢速正弦交错流动、近景细粒子漂浮闪烁），
+/// 三层速度不同形成纵深。Canvas+TimelineView 原生每帧重绘，非 GIF/静态图。
+/// GeometryReader 锁屏尺寸+裁剪，防撑宽溢出撕裂。
 struct FYBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var start = Date()
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                LinearGradient(colors: [Color(red: 0.012, green: 0.075, blue: 0.058),
-                                        Color(red: 0.008, green: 0.052, blue: 0.040),
+                LinearGradient(colors: [Color(red: 0.016, green: 0.102, blue: 0.078),
+                                        Color(red: 0.008, green: 0.055, blue: 0.043),
                                         Color(red: 0.004, green: 0.032, blue: 0.026)],
                                startPoint: .top, endPoint: .bottom)
                 if reduceMotion {
@@ -281,7 +287,7 @@ struct FYBackground: View {
                 } else {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
                         Canvas(opaque: true) { g, size in
-                            draw(g, size, ctx.date.timeIntervalSinceReferenceDate)
+                            draw(g, size, ctx.date.timeIntervalSince(start))
                         }
                     }
                 }
@@ -295,73 +301,78 @@ struct FYBackground: View {
 
     private func draw(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
         let w = size.width, h = size.height
-        g.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(Color(red: 0.008, green: 0.052, blue: 0.040)))
-        // 远景光雾：大团柔光缓慢移动扩散（最慢层）
-        mist(g, cx: w * (0.78 + 0.10 * sin(t * 0.045)), cy: h * (0.16 + 0.05 * cos(t * 0.038)),
-             r: w * (0.85 + 0.12 * sin(t * 0.03)), alpha: 0.20)
-        mist(g, cx: w * (0.12 + 0.08 * cos(t * 0.032)), cy: h * (0.72 + 0.06 * sin(t * 0.041)),
-             r: w * (0.75 + 0.10 * cos(t * 0.027)), alpha: 0.13)
-        mist(g, cx: w * (0.55 + 0.12 * sin(t * 0.025 + 2)), cy: h * (0.45 + 0.08 * cos(t * 0.03 + 1)),
-             r: w * 0.65, alpha: 0.08)
-        // 中景弧形光带：控制点随时间变形，细亮芯+柔光晕（参考图右上斜弧）
-        arcBand(g, size, t, baseY: 0.30, amp: 0.10, speed: 0.055, phase: 0,
-                coreAlpha: 0.85, glowAlpha: 0.30, coreWidth: 2.2)
-        arcBand(g, size, t, baseY: 0.58, amp: 0.08, speed: 0.042, phase: 2.4,
-                coreAlpha: 0.45, glowAlpha: 0.18, coreWidth: 1.6)
-        arcBand(g, size, t, baseY: 0.86, amp: 0.07, speed: 0.065, phase: 4.6,
-                coreAlpha: 0.35, glowAlpha: 0.14, coreWidth: 1.4)
-        // 近景粒子：极少极细，漂浮闪烁（最快层，仍慢）
-        for i in 0..<18 {
+        g.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)),
+               with: .color(Color(red: 0.008, green: 0.055, blue: 0.043)))
+        // 远景光雾：大团、极慢、呼吸扩散（纵深底）
+        mist(g, cx: w * (0.82 + 0.16 * sin(t * 0.11)), cy: h * (0.10 + 0.05 * cos(t * 0.09)),
+             rx: w * (0.78 + 0.10 * sin(t * 0.07)), ry: h * 0.26, alpha: 0.34,
+             color: Color(red: 0.06, green: 0.55, blue: 0.41))
+        mist(g, cx: w * (0.08 + 0.12 * cos(t * 0.08 + 1)), cy: h * (0.68 + 0.07 * sin(t * 0.10)),
+             rx: w * 0.72, ry: h * (0.30 + 0.05 * cos(t * 0.06)), alpha: 0.28,
+             color: Color(red: 0.04, green: 0.42, blue: 0.33))
+        mist(g, cx: w * (0.55 + 0.18 * sin(t * 0.06 + 2)), cy: h * (0.42 + 0.09 * cos(t * 0.075)),
+             rx: w * 0.66, ry: h * 0.24, alpha: 0.18,
+             color: Color(red: 0.06, green: 0.55, blue: 0.41))
+        // 中景极光光雾带：重叠柔光团沿慢速波形交错流动扩散，无描边无几何线
+        aurora(g, size, t, baseY: 0.24, amp: 0.075, speed: 0.16, phase: 0,
+               alpha: 0.20, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+        aurora(g, size, t, baseY: 0.52, amp: 0.09, speed: 0.12, phase: 2.2,
+               alpha: 0.14, color: Color(red: 0.24, green: 0.90, blue: 0.66))
+        aurora(g, size, t, baseY: 0.80, amp: 0.06, speed: 0.19, phase: 4.4,
+               alpha: 0.15, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+        // 近景光雾点缀（较快、较亮，仍柔）
+        mist(g, cx: w * (0.72 + 0.13 * cos(t * 0.17)), cy: h * (0.30 + 0.06 * sin(t * 0.21)),
+             rx: w * 0.40, ry: h * 0.13, alpha: 0.16 + 0.05 * sin(t * 0.5),
+             color: Color(red: 0.35, green: 0.94, blue: 0.78))
+        mist(g, cx: w * (0.22 + 0.10 * sin(t * 0.15 + 3)), cy: h * (0.88 + 0.04 * cos(t * 0.18)),
+             rx: w * 0.44, ry: h * 0.14, alpha: 0.12,
+             color: Color(red: 0.24, green: 0.90, blue: 0.66))
+        // 近景粒子：少量细腻，速度/明暗各不一致
+        for i in 0..<26 {
             let seed = Double(i + 1)
             let bx = frac(sin(seed * 12.9898) * 43758.5453)
             let by = frac(sin(seed * 78.233) * 12543.123)
-            let x = bx * w + sin(t * 0.13 + seed * 1.7) * 14
-            let y = by * h + cos(t * 0.10 + seed * 2.2) * 18
-            let tw = 0.5 + 0.5 * sin(t * 0.6 + seed * 3.1)
-            let r = 0.7 + bx * 1.1
-            let c = Color(red: 0.45, green: 0.98, blue: 0.85)
+            let sp = 0.04 + frac(sin(seed * 3.7) * 913.7) * 0.12
+            let x = bx * w + sin(t * sp * 3 + seed * 1.7) * 18
+            let y = by * h + cos(t * sp * 2.2 + seed * 2.2) * 24
+            let tw = 0.5 + 0.5 * sin(t * (0.3 + bx * 0.8) + seed * 3.1)
+            let r = 0.6 + bx * 1.0
+            let c = Color(red: 0.55, green: 1.0, blue: 0.88)
             g.fill(Path(ellipseIn: CGRect(x: x - r * 3, y: y - r * 3, width: r * 6, height: r * 6)),
-                   with: .color(c.opacity(0.05 + tw * 0.08)))
+                   with: .color(c.opacity(0.04 + tw * 0.07)))
             g.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
-                   with: .color(c.opacity(0.25 + tw * 0.45)))
+                   with: .color(c.opacity(0.20 + tw * 0.45)))
         }
     }
 
-    private func mist(_ g: GraphicsContext, cx: CGFloat, cy: CGFloat, r: CGFloat, alpha: Double) {
-        let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
-        g.fill(Path(ellipseIn: rect), with: .radialGradient(
-            Gradient(colors: [Color(red: 0.10, green: 0.65, blue: 0.50).opacity(alpha), .clear]),
-            center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: r))
+    /// 椭圆柔光雾团（径向渐隐，边缘自然消散）
+    private func mist(_ g: GraphicsContext, cx: CGFloat, cy: CGFloat,
+                      rx: CGFloat, ry: CGFloat, alpha: Double, color: Color) {
+        var ctx = g
+        ctx.translateBy(x: cx, y: cy)
+        ctx.scaleBy(x: 1, y: ry / max(rx, 1))
+        ctx.fill(Path(ellipseIn: CGRect(x: -rx, y: -rx, width: rx * 2, height: rx * 2)),
+                 with: .radialGradient(
+                    Gradient(colors: [color.opacity(alpha), color.opacity(alpha * 0.45), .clear]),
+                    center: .zero, startRadius: 0, endRadius: rx))
     }
 
-    /// 一条弧带：起点左下、终点右上，两个控制点随时间正弦变形，
-    /// 弯曲程度和位置连续变化；多层描边做出细芯+光晕，横向渐隐。
-    private func arcBand(_ g: GraphicsContext, _ size: CGSize, _ t: Double,
-                         baseY: CGFloat, amp: CGFloat, speed: Double, phase: Double,
-                         coreAlpha: Double, glowAlpha: Double, coreWidth: CGFloat) {
+    /// 一层极光光雾：9 个柔光团沿波形排列，位置/半径/明暗随时间连续变化，
+    /// 交错扩散成流动光场；没有描边，所以不会出现规则光带/斜线。
+    private func aurora(_ g: GraphicsContext, _ size: CGSize, _ t: Double,
+                        baseY: CGFloat, amp: CGFloat, speed: Double, phase: Double,
+                        alpha: Double, color: Color) {
         let w = size.width, h = size.height
-        let sway = CGFloat(sin(t * speed * 6.28 + phase))
-        let sway2 = CGFloat(cos(t * speed * 4.4 + phase * 1.7))
-        let breathe = 0.75 + 0.25 * sin(t * 0.35 + phase)   // 光晕呼吸
-        var path = Path()
-        path.move(to: CGPoint(x: -w * 0.15, y: h * (baseY + amp * 0.9) + sway2 * 22))
-        path.addCurve(to: CGPoint(x: w * 1.15, y: h * (baseY - amp * 1.5) + sway * 26),
-                      control1: CGPoint(x: w * (0.30 + 0.07 * sway), y: h * (baseY + amp * sway2)),
-                      control2: CGPoint(x: w * (0.72 - 0.06 * sway2), y: h * (baseY - amp * (0.6 + 0.5 * sway))))
-        let mint = Color(red: 0.35, green: 0.97, blue: 0.81)
-        let teal = Color(red: 0.10, green: 0.80, blue: 0.62)
-        func grad(_ a: Double) -> GraphicsContext.Shading {
-            .linearGradient(Gradient(colors: [.clear, teal.opacity(a * 0.7),
-                                              mint.opacity(a), .clear]),
-                            startPoint: CGPoint(x: 0, y: h * baseY),
-                            endPoint: CGPoint(x: w, y: h * (baseY - amp)))
+        for i in 0..<9 {
+            let u = Double(i) / 8
+            let cx = w * CGFloat(-0.10 + 1.20 * u) + CGFloat(sin(t * speed * 2 + phase + u * 3)) * 22
+            let cy = h * (baseY + amp * CGFloat(sin(u * 4.2 + t * speed * 2.4 + phase)))
+                + CGFloat(cos(t * 0.14 + u * 5 + phase)) * 16
+            let breathe = 0.75 + 0.35 * sin(t * 0.45 + u * 4 + phase)
+            mist(g, cx: cx, cy: cy,
+                 rx: w * 0.40 * CGFloat(0.9 + 0.2 * sin(t * 0.2 + u * 6)),
+                 ry: h * 0.12, alpha: alpha * breathe, color: color)
         }
-        g.stroke(path, with: grad(glowAlpha * breathe),
-                 style: StrokeStyle(lineWidth: 46, lineCap: .round))
-        g.stroke(path, with: grad(glowAlpha * 1.5 * breathe),
-                 style: StrokeStyle(lineWidth: 16, lineCap: .round))
-        g.stroke(path, with: grad(coreAlpha * breathe),
-                 style: StrokeStyle(lineWidth: coreWidth, lineCap: .round))
     }
 
     private func frac(_ v: Double) -> Double { v - floor(v) }
@@ -1810,11 +1821,21 @@ struct ContentView: View {
         VStack(spacing: 0) {
             Button { connectToggle() } label: {
                 ZStack {
-                    // 外圈玻璃环
+                    // 环境光晕（视觉中心）：柔和青绿光晕，已连接更亮
                     Circle()
-                        .fill(Color.white.opacity(0.06))
+                        .fill(RadialGradient(colors: [FY.accent.opacity(vpn.isOn ? 0.34 : 0.16), .clear],
+                                             center: .center, startRadius: 10, endRadius: 105))
+                        .frame(width: 210, height: 210)
+                        .blur(radius: 18)
+                    // 外圈玻璃环（多层玻璃结构）
+                    Circle()
+                        .fill(Color.white.opacity(0.05))
                         .frame(width: 132, height: 132)
                         .modifier(FYGlass(cornerRadius: 66, strong: true))
+                    Circle()
+                        .stroke(LinearGradient(colors: [Color.white.opacity(0.35), FY.accent.opacity(0.18)],
+                                               startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        .frame(width: 116, height: 116)
                     // 连接中脉冲圈
                     if vpn.pendingStart || vpn.status == .connecting || vpn.status == .reasserting {
                         Circle()
@@ -2199,17 +2220,23 @@ struct ContentView: View {
                 }
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold)).foregroundColor(Color(red: 0.016, green: 0.188, blue: 0.122))
+                        .font(.system(size: 11, weight: .bold)).foregroundColor(FY.accentSoft)
                         .frame(width: 24, height: 24)
-                        .fyGlassButton(cornerRadius: 12, tint: FY.accent, prominent: true)
+                        .background(FY.accent.opacity(0.22), in: Circle())
+                        .overlay(Circle().stroke(FY.accent.opacity(0.55), lineWidth: 1))
+                        .shadow(color: FY.accent.opacity(0.45), radius: 6)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 10)
             .background {
                 if selected {
+                    // 选中：柔和绿色光晕（透光渐变+细描边+外光晕），非实心绿
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
-                        .fyGlassButton(cornerRadius: 21, tint: FY.accent)
+                        .fill(LinearGradient(colors: [FY.accent.opacity(0.20), FY.accent.opacity(0.07)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .stroke(FY.accent.opacity(0.45), lineWidth: 1))
+                        .shadow(color: FY.accent.opacity(0.28), radius: 10)
                 } else if !compact && !inGroup {
                     RoundedRectangle(cornerRadius: 21, style: .continuous)
                         .fill(Color.white.opacity(0.045))

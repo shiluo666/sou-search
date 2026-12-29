@@ -5,47 +5,391 @@ import UIKit
 
 // 扶摇 Pro 合一版一期（iOS）：登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
-// 视觉：深墨绿紧凑版，正文 13–14pt、标题不超过 15pt。
+// 视觉：液态玻璃版（v1.3.6 测速保真修复（物理网卡直连）；v1.3.5 流畅优先：真 Liquid Glass 只留连接球/底部导航/toast，
+// 其余按钮卡片静态玻璃渐变无实时模糊；UI 整体缩小一档）——深墨绿光晕底、玻璃圆球连接钮、浮动胶囊导航。
 
 // MARK: - 主题（深墨绿，紧凑协调）
 
 enum FY {
-    static let bg = Color(red: 0.027, green: 0.075, blue: 0.059)        // #07130F
-    static let panel = Color(red: 0.055, green: 0.141, blue: 0.106)     // #0E241B
-    static let panel2 = Color(red: 0.071, green: 0.188, blue: 0.141)    // #123024
-    static let line = Color.white.opacity(0.08)
-    static let accent = Color(red: 0.184, green: 0.749, blue: 0.561)    // #2FBF8F
-    static let accentSoft = Color(red: 0.494, green: 0.886, blue: 0.722)
-    static let text = Color(red: 0.918, green: 0.961, blue: 0.937)      // #EAF5EF
-    static let muted = Color(red: 0.576, green: 0.702, blue: 0.647)     // #93B3A5
-    static let warn = Color(red: 0.910, green: 0.702, blue: 0.294)
-    static let bad = Color(red: 0.878, green: 0.396, blue: 0.353)
+    static let bg = Color(red: 0.016, green: 0.071, blue: 0.051)        // #04120D
+    static let panel = Color(red: 0.035, green: 0.13, blue: 0.10).opacity(0.78)
+    static let panel2 = Color(red: 0.05, green: 0.17, blue: 0.13).opacity(0.85)
+    static let line = Color.white.opacity(0.20)
+    static let accent = Color(red: 0.243, green: 0.902, blue: 0.659)    // #3EE6A8
+    static let accentDeep = Color(red: 0.090, green: 0.710, blue: 0.498) // #17B57F
+    static let accentSoft = Color(red: 0.561, green: 0.969, blue: 0.812)
+    static let text = Color(red: 0.949, green: 1.0, blue: 0.973)        // #F2FFF8
+    static let muted = Color(red: 0.871, green: 1.0, blue: 0.941).opacity(0.66)
+    static let faint = Color(red: 0.871, green: 1.0, blue: 0.941).opacity(0.44)
+    static let warn = Color(red: 1.0, green: 0.831, blue: 0.475)
+    static let bad = Color(red: 1.0, green: 0.541, blue: 0.502)
+}
+
+/// 液态玻璃材质：iOS 26+ 用真 Liquid Glass（glassEffect 折射+边缘高光），
+/// 低版本回退 ultraThinMaterial + 渐变高光描边。只做视觉，不改任何逻辑。
+struct FYGlass: ViewModifier {
+    var cornerRadius: CGFloat
+    var strong: Bool = false
+    func body(content: Content) -> some View {
+        if strong {
+            strongGlass(content)
+        } else {
+            lightGlass(content)
+        }
+    }
+
+    // 真 Liquid Glass 只给底部导航/连接球/toast 等少数悬浮元素：
+    // 全屏每张卡都 glassEffect + 大阴影是真机卡顿元凶（2026-12-28）。
+    @ViewBuilder
+    private func strongGlass(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            // interactive：触摸时玻璃有液态形变/高光跟随（底部导航、连接球、toast）。
+            // 背景只留极淡一层，让 glassEffect 能折射到后面的光晕背景，
+            // 之前 0.13 的实色渐变垫在玻璃下把折射压没了，看着不像液态。
+            content
+                .background(
+                    LinearGradient(colors: [Color.white.opacity(0.05),
+                                            Color.white.opacity(0.01)],
+                                   startPoint: .top, endPoint: .bottom),
+                    in: shape)
+                .glassEffect(.regular.interactive(), in: shape)
+                .overlay(shape.stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.12),
+                                            Color.white.opacity(0.28)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+        }
+    }
+
+    // 普通卡片（第二轮）：真背景模糊 + 高通透渐变 + 边缘高光 + 内发光。
+    // ultraThinMaterial 让后面流动的光雾透进来并被柔化，不再是灰色半透明矩形；
+    // 不叠大阴影控制离屏成本，背景 Canvas 30fps 下真机以流畅为验收。
+    @ViewBuilder
+    private func lightGlass(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                ZStack {
+                    // 第三轮：暗色通透玻璃（不用 ultraThinMaterial，避免灰蒙蒙）
+                    LinearGradient(colors: [Color(red: 0.04, green: 0.16, blue: 0.12).opacity(0.55),
+                                            Color(red: 0.02, green: 0.09, blue: 0.07).opacity(0.62),
+                                            Color(red: 0.01, green: 0.05, blue: 0.04).opacity(0.68)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    // 顶部镜面高光（柔和，不做硬斜切）
+                    LinearGradient(colors: [Color.white.opacity(0.10), Color.white.opacity(0.0)],
+                                   startPoint: .top, endPoint: .center)
+                }
+                .clipShape(shape)
+            }
+            // 内发光：内缩一圈的柔描边
+            .overlay(shape.inset(by: 1).stroke(
+                LinearGradient(colors: [Color(red: 0.62, green: 1.0, blue: 0.88).opacity(0.22),
+                                        Color.clear,
+                                        Color(red: 0.24, green: 0.90, blue: 0.66).opacity(0.10)],
+                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .overlay(shape.stroke(
+                LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.14),
+                                        Color.white.opacity(0.28)],
+                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
+    }
 }
 
 extension View {
-    func fyCard(cornerRadius: CGFloat = 14) -> some View {
-        background(FY.panel, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(FY.line, lineWidth: 1))
+    func fyCard(cornerRadius: CGFloat = 24) -> some View {
+        modifier(FYGlass(cornerRadius: cornerRadius))
+    }
+    func fyGlassStrong(cornerRadius: CGFloat = 28) -> some View {
+        modifier(FYGlass(cornerRadius: cornerRadius, strong: true))
+    }
+    /// 按钮真液态玻璃：iOS 26+ glassEffect interactive（触摸形变/高光跟随，
+    /// 与官方 Liquid Glass 同一系统材质），低版本 ultraThinMaterial 回退。
+    /// tint 非空时为染色玻璃（主按钮/选中态），prominent 时染色更实。
+    func fyGlassButton(cornerRadius: CGFloat = 22, tint: Color? = nil,
+                       prominent: Bool = false, interactive: Bool = true,
+                       live: Bool = false) -> some View {
+        modifier(FYGlassButton(cornerRadius: cornerRadius, tint: tint,
+                               prominent: prominent, interactive: interactive,
+                               live: live))
+    }
+    /// 输入框玻璃（非 interactive，避免打字时形变干扰）
+    func fyGlassField(cornerRadius: CGFloat = 16) -> some View {
+        modifier(FYGlassButton(cornerRadius: cornerRadius, tint: nil,
+                               prominent: false, interactive: false))
     }
 }
 
-struct FYBackground: View {
+struct FYGlassButton: ViewModifier {
+    var cornerRadius: CGFloat
+    var tint: Color? = nil
+    var prominent: Bool = false
+    var interactive: Bool = true
+    /// live=true 才用真 Liquid Glass（只给连接球等单个悬浮元素）；
+    /// 普通按钮静态渐变模拟玻璃——每颗按钮一个 glassEffect + 阴影
+    /// 是 v1.3.4 真机「卡无比」主因（2026-12-28 用户反馈）。
+    var live: Bool = false
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if live {
+            liveGlass(content, shape: shape)
+        } else {
+            content
+                .background {
+                    ZStack {
+                        LinearGradient(colors: [Color.white.opacity(0.14),
+                                                Color.white.opacity(0.05),
+                                                Color.white.opacity(0.09)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        if let tint {
+                            LinearGradient(colors: [tint.opacity(prominent ? 0.80 : 0.34),
+                                                    tint.opacity(prominent ? 0.58 : 0.16)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                        LinearGradient(colors: [Color.white.opacity(0.20), Color.white.opacity(0.0)],
+                                       startPoint: .top, endPoint: .center)
+                    }
+                    .clipShape(shape)
+                }
+                .overlay(shape.stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.48), Color.white.opacity(0.12),
+                                            Color.white.opacity(0.24)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        }
+    }
+    @ViewBuilder
+    private func liveGlass(_ content: Content, shape: RoundedRectangle) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .background(
+                    LinearGradient(colors: [Color.white.opacity(prominent ? 0.10 : 0.05),
+                                            Color.white.opacity(0.01)],
+                                   startPoint: .top, endPoint: .bottom),
+                    in: shape)
+                .glassEffect(glass, in: shape)
+                .overlay(shape.stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.12),
+                                            Color.white.opacity(0.28)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+        } else {
+            content
+                .background {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        if let tint {
+                            LinearGradient(colors: [tint.opacity(prominent ? 0.85 : 0.35),
+                                                    tint.opacity(prominent ? 0.65 : 0.18)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                    }
+                    .clipShape(shape)
+                }
+                .overlay(shape.stroke(Color.white.opacity(0.32), lineWidth: 1))
+        }
+    }
+    @available(iOS 26.0, *)
+    private var glass: Glass {
+        var g: Glass = .regular
+        if let tint { g = g.tint(tint.opacity(prominent ? 0.62 : 0.30)) }
+        if interactive { g = g.interactive() }
+        return g
+    }
+}
+
+/// 成组玻璃控件容器：iOS 26+ GlassEffectContainer 让相邻玻璃融合/形变过渡
+/// （官方成组控件的液态效果），低版本原样排列。
+struct FYGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: () -> Content
     var body: some View {
-        ZStack {
-            FY.bg
-            Circle()
-                .fill(FY.accent.opacity(0.16))
-                .frame(width: 320, height: 320)
-                .blur(radius: 100)
-                .offset(x: 150, y: -320)
-            Circle()
-                .fill(FY.accent.opacity(0.08))
-                .frame(width: 300, height: 300)
-                .blur(radius: 110)
-                .offset(x: -170, y: 340)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content() }
+        } else {
+            content()
+        }
+    }
+}
+
+/// 玻璃按钮按压反馈：轻微缩放回弹，配合 interactive 玻璃的触摸形变
+struct FYPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.965 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            .animation(.easeOut(duration: 0.12),
+                       value: configuration.isPressed)
+    }
+}
+
+// MARK: - Logo（频道头像版，取 App 图标图，登录页与首页头共用）
+
+struct FuyaoLogoView: View {
+    var size: CGFloat
+    var cornerRadius: CGFloat
+
+    var body: some View {
+        Group {
+            if let img = Self.appIconImage {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Text("扶")
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundColor(FY.bg)
+                    .frame(width: size, height: size)
+                    .background(FY.accent)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+
+    private static let appIconImage: UIImage? = {
+        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let name = files.last else { return nil }
+        for cand in [name + "@3x", name + "@2x", name] {
+            if let path = Bundle.main.path(forResource: cand, ofType: "png"),
+               let img = UIImage(contentsOfFile: path) {
+                // 降采样到显示尺寸，避免大图每帧缩放
+                return img.preparingThumbnail(of: CGSize(width: 144, height: 144)) ?? img
+            }
+        }
+        return UIImage(named: name)
+    }()
+}
+
+/// 三页共用真动态背景（第二轮）：mainView 只挂一份，切换只换前景、动画连续。
+/// 移除几何斜线/规则光带：多层半透明青绿光雾（远景大团慢移扩散、
+/// 中景极光光雾带由重叠柔光团沿慢速正弦交错流动、近景细粒子漂浮闪烁），
+/// 三层速度不同形成纵深。Canvas+TimelineView 原生每帧重绘，非 GIF/静态图。
+/// GeometryReader 锁屏尺寸+裁剪，防撑宽溢出撕裂。
+struct FYBackground: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var start = Date()
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.016, green: 0.102, blue: 0.078),
+                                        Color(red: 0.008, green: 0.055, blue: 0.043),
+                                        Color(red: 0.004, green: 0.032, blue: 0.026)],
+                               startPoint: .top, endPoint: .bottom)
+                if reduceMotion {
+                    Canvas(opaque: true) { g, size in draw(g, size, 0) }
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                        Canvas(opaque: true) { g, size in
+                            draw(g, size, ctx.date.timeIntervalSince(start))
+                        }
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
+
+    private func draw(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
+        let w = size.width, h = size.height
+        g.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)),
+               with: .color(Color(red: 0.008, green: 0.055, blue: 0.043)))
+        // 远景光雾：大团、极慢、呼吸扩散（纵深底）
+        mist(g, cx: w * (0.82 + 0.16 * sin(t * 0.11)), cy: h * (0.10 + 0.05 * cos(t * 0.09)),
+             rx: w * (0.78 + 0.10 * sin(t * 0.07)), ry: h * 0.26, alpha: 0.20,
+             color: Color(red: 0.06, green: 0.55, blue: 0.41))
+        mist(g, cx: w * (0.08 + 0.12 * cos(t * 0.08 + 1)), cy: h * (0.68 + 0.07 * sin(t * 0.10)),
+             rx: w * 0.72, ry: h * (0.30 + 0.05 * cos(t * 0.06)), alpha: 0.16,
+             color: Color(red: 0.04, green: 0.42, blue: 0.33))
+        mist(g, cx: w * (0.55 + 0.18 * sin(t * 0.06 + 2)), cy: h * (0.42 + 0.09 * cos(t * 0.075)),
+             rx: w * 0.66, ry: h * 0.24, alpha: 0.10,
+             color: Color(red: 0.06, green: 0.55, blue: 0.41))
+        // 中景极光光雾带：重叠柔光团沿慢速波形交错流动扩散，无描边无几何线
+        aurora(g, size, t, baseY: 0.24, amp: 0.075, speed: 0.16, phase: 0,
+               alpha: 0.12, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+        aurora(g, size, t, baseY: 0.52, amp: 0.09, speed: 0.12, phase: 2.2,
+               alpha: 0.08, color: Color(red: 0.24, green: 0.90, blue: 0.66))
+        aurora(g, size, t, baseY: 0.80, amp: 0.06, speed: 0.19, phase: 4.4,
+               alpha: 0.09, color: Color(red: 0.09, green: 0.75, blue: 0.57))
+        // 近景光雾点缀（较快、较亮，仍柔）
+        mist(g, cx: w * (0.72 + 0.13 * cos(t * 0.17)), cy: h * (0.30 + 0.06 * sin(t * 0.21)),
+             rx: w * 0.40, ry: h * 0.13, alpha: 0.16 + 0.05 * sin(t * 0.5),
+             color: Color(red: 0.35, green: 0.94, blue: 0.78))
+        mist(g, cx: w * (0.22 + 0.10 * sin(t * 0.15 + 3)), cy: h * (0.88 + 0.04 * cos(t * 0.18)),
+             rx: w * 0.44, ry: h * 0.14, alpha: 0.12,
+             color: Color(red: 0.24, green: 0.90, blue: 0.66))
+        // 右上弧形细光带（第三轮预览）：贝塞尔控制点随时间变形流动，细线+柔光
+        arcBand(g, size, t)
+        // 近景粒子：少量细腻，速度/明暗各不一致
+        for i in 0..<26 {
+            let seed = Double(i + 1)
+            let bx = frac(sin(seed * 12.9898) * 43758.5453)
+            let by = frac(sin(seed * 78.233) * 12543.123)
+            let sp = 0.04 + frac(sin(seed * 3.7) * 913.7) * 0.12
+            let x = bx * w + sin(t * sp * 3 + seed * 1.7) * 18
+            let y = by * h + cos(t * sp * 2.2 + seed * 2.2) * 24
+            let tw = 0.5 + 0.5 * sin(t * (0.3 + bx * 0.8) + seed * 3.1)
+            let r = 0.6 + bx * 1.0
+            let c = Color(red: 0.55, green: 1.0, blue: 0.88)
+            g.fill(Path(ellipseIn: CGRect(x: x - r * 3, y: y - r * 3, width: r * 6, height: r * 6)),
+                   with: .color(c.opacity(0.04 + tw * 0.07)))
+            g.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                   with: .color(c.opacity(0.20 + tw * 0.45)))
+        }
+    }
+
+    private func arcBand(_ g: GraphicsContext, _ size: CGSize, _ t: Double) {
+        let w=size.width, h=size.height
+        let sway = CGFloat(sin(t*0.25))*18, lift = CGFloat(cos(t*0.18))*22
+        var path = Path()
+        path.move(to: CGPoint(x: w*0.18+sway*0.4, y: h*0.20+lift*0.5))
+        path.addCurve(to: CGPoint(x: w*1.08, y: h*0.015+lift*0.3),
+                      control1: CGPoint(x: w*0.52+sway, y: h*0.02+lift),
+                      control2: CGPoint(x: w*0.82, y: h*0.01+lift*0.6))
+        let c = Color(red:0.45, green:1.0, blue:0.85)
+        g.stroke(path, with: .color(c.opacity(0.10+0.04*sin(t*0.4))), style: StrokeStyle(lineWidth: 10, lineCap: .round))
+        g.stroke(path, with: .color(c.opacity(0.35+0.12*sin(t*0.4))), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        g.stroke(path, with: .color(Color.white.opacity(0.55)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+    }
+    /// 椭圆柔光雾团（径向渐隐，边缘自然消散）
+    private func mist(_ g: GraphicsContext, cx: CGFloat, cy: CGFloat,
+                      rx: CGFloat, ry: CGFloat, alpha: Double, color: Color) {
+        var ctx = g
+        ctx.translateBy(x: cx, y: cy)
+        ctx.scaleBy(x: 1, y: ry / max(rx, 1))
+        ctx.fill(Path(ellipseIn: CGRect(x: -rx, y: -rx, width: rx * 2, height: rx * 2)),
+                 with: .radialGradient(
+                    Gradient(colors: [color.opacity(alpha), color.opacity(alpha * 0.45), .clear]),
+                    center: .zero, startRadius: 0, endRadius: rx))
+    }
+
+    /// 一层极光光雾：9 个柔光团沿波形排列，位置/半径/明暗随时间连续变化，
+    /// 交错扩散成流动光场；没有描边，所以不会出现规则光带/斜线。
+    private func aurora(_ g: GraphicsContext, _ size: CGSize, _ t: Double,
+                        baseY: CGFloat, amp: CGFloat, speed: Double, phase: Double,
+                        alpha: Double, color: Color) {
+        let w = size.width, h = size.height
+        for i in 0..<9 {
+            let u = Double(i) / 8
+            let cx = w * CGFloat(-0.10 + 1.20 * u) + CGFloat(sin(t * speed * 2 + phase + u * 3)) * 22
+            let cy = h * (baseY + amp * CGFloat(sin(u * 4.2 + t * speed * 2.4 + phase)))
+                + CGFloat(cos(t * 0.14 + u * 5 + phase)) * 16
+            let breathe = 0.75 + 0.35 * sin(t * 0.45 + u * 4 + phase)
+            mist(g, cx: cx, cy: cy,
+                 rx: w * 0.40 * CGFloat(0.9 + 0.2 * sin(t * 0.2 + u * 6)),
+                 ry: h * 0.12, alpha: alpha * breathe, color: color)
+        }
+    }
+
+    private func frac(_ v: Double) -> Double { v - floor(v) }
 }
 
 // MARK: - 日志
@@ -78,8 +422,11 @@ final class LogStore: ObservableObject {
         DispatchQueue.main.async {
             self.entries.insert(LogEntry(time: Date(), text: text), at: 0)
             if self.entries.count > 200 { self.entries = Array(self.entries.prefix(200)) }
-            if let data = try? JSONEncoder().encode(self.entries) {
-                self.d.set(data, forKey: self.key)
+            let snapshot = self.entries
+            DispatchQueue.global(qos: .utility).async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    UserDefaults.standard.set(data, forKey: "logs.v1")
+                }
             }
         }
     }
@@ -124,11 +471,15 @@ final class Store: ObservableObject {
     @Published var manualMode: Bool = false
     @Published var sessionExpired: Bool = false
     @Published var latencies: [String: Int] = [:]
+    /// 测速过但超时的节点（界面显示红色「超时」，与未测速的 -- ms 区分）
+    @Published var timedOutIDs: Set<String> = []
     @Published var testingIDs: Set<String> = []
     @Published var isTestingAll: Bool = false
     @Published var autoFastest: Bool = false
     @Published var sortByLatency: Bool = false
     @Published var refreshing: Bool = false
+    @Published var coreKind: CoreKind = CoreSelector.current
+    @Published var autoCore: Bool = UserDefaults.standard.object(forKey: "coreAuto") as? Bool ?? true
 
     private let d = UserDefaults.standard
 
@@ -144,6 +495,9 @@ final class Store: ObservableObject {
         autoFastest = d.bool(forKey: "autoFastest")
         sortByLatency = d.bool(forKey: "sortByLatency")
         session = KeychainStore.load()
+        NotificationCenter.default.addObserver(forName: Notification.Name("FuyaoCoreSwitched"), object: nil, queue: .main) { [weak self] note in
+            if let raw = note.object as? String, let k = CoreKind(rawValue: raw) { self?.coreKind = k }
+        }
     }
 
     var selected: NodeItem? { nodes.first { $0.id == selectedID } }
@@ -169,6 +523,7 @@ final class Store: ObservableObject {
     func deleteNode(_ n: NodeItem) {
         nodes.removeAll { $0.id == n.id }
         latencies.removeValue(forKey: n.id)
+        timedOutIDs.remove(n.id)
         if selectedID == n.id {
             selectedID = nodes.first?.id ?? ""
             d.set(selectedID, forKey: "selectedID")
@@ -189,6 +544,18 @@ final class Store: ObservableObject {
     func setAutoFastest(_ v: Bool) { autoFastest = v; d.set(v, forKey: "autoFastest") }
     func setSortByLatency(_ v: Bool) { sortByLatency = v; d.set(v, forKey: "sortByLatency") }
     func setManualMode(_ v: Bool) { manualMode = v; d.set(v, forKey: "manualMode") }
+    /// 内核选择持久化；不可用内核（mihomo 筹备中）不落盘、不切换
+    func setCoreKind(_ k: CoreKind) {
+        guard k.isAvailable else { return }
+        coreKind = k
+        CoreSelector.current = k
+        LogStore.shared.add("内核已选择：\(k.displayName)")
+    }
+    func setAutoCore(_ v: Bool) {
+        autoCore = v
+        d.set(v, forKey: "coreAuto")
+        LogStore.shared.add(v ? "内核自动切换已开（默认 sing-box，连续两次判定差切另一内核试）" : "内核手动锁定：\(coreKind.displayName)，不自动切换")
+    }
     func clearManualNodes() {
         nodes.removeAll { !$0.isFuyao }
         if selected == nil {
@@ -365,78 +732,37 @@ final class Store: ObservableObject {
     }
 
     static func decodeSubscriptionBody(_ body: String) -> String? {
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains("://") { return trimmed }
-        var b64 = trimmed
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-            .components(separatedBy: .whitespacesAndNewlines).joined()
-        while b64.count % 4 != 0 { b64 += "=" }
-        guard let data = Data(base64Encoded: b64),
-              let text = String(data: data, encoding: .utf8),
-              text.contains("://") else { return nil }
-        return text
+        SubscriptionParser.decodeBody(body)
     }
 
     static func parse(_ raw: String) -> NodeItem {
-        let schemes: [String: String] = [
-            "hysteria2": "Hysteria2", "hy2": "Hysteria2", "vless": "VLESS",
-            "trojan": "Trojan", "ss": "Shadowsocks", "vmess": "VMess",
-            "socks": "SOCKS5", "socks5": "SOCKS5", "tuic": "TUIC",
-        ]
-        let id = UUID().uuidString
-        guard let sep = raw.range(of: "://") else {
-            return NodeItem(id: id, name: "未识别链接", proto: "未知",
-                            address: String(raw.prefix(42)), host: "", port: 0,
-                            raw: raw, recognized: false)
-        }
-        let scheme = String(raw[..<sep.lowerBound]).lowercased()
-        guard let proto = schemes[scheme] else {
-            return NodeItem(id: id, name: "未识别链接", proto: "未知",
-                            address: String(raw.prefix(42)), host: "", port: 0,
-                            raw: raw, recognized: false)
-        }
-        var name = ""
-        if let hash = raw.firstIndex(of: "#") {
-            let frag = String(raw[raw.index(after: hash)...])
-            name = frag.removingPercentEncoding ?? frag
-        }
-        var host = ""
-        var port = 0
-        if let comps = URLComponents(string: raw), let h = comps.host, !h.isEmpty {
-            host = h
-            port = comps.port ?? 443
-        } else {
-            let body = String(raw[sep.upperBound...])
-            let main = body.split(separator: "#").first.map(String.init) ?? body
-            let afterAt = main.split(separator: "@").last.map(String.init) ?? main
-            let hostPort = afterAt.split(separator: "/").first.map(String.init) ?? afterAt
-            let hp = hostPort.split(separator: "?").first.map(String.init) ?? hostPort
-            if let colon = hp.lastIndex(of: ":") {
-                host = String(hp[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-                port = Int(hp[hp.index(after: colon)...]) ?? 443
-            } else {
-                host = hp
-                port = 443
-            }
-        }
-        if name.isEmpty { name = host.isEmpty ? proto + " 节点" : host }
-        let address = host.isEmpty ? String(raw.prefix(42)) : "\(host):\(port)"
-        return NodeItem(id: id, name: name, proto: proto, address: address,
-                        host: host, port: port, raw: raw, recognized: true)
+        let m = SubscriptionParser.parseNode(raw)
+        return NodeItem(id: UUID().uuidString, name: m.name, proto: m.proto,
+                        address: m.address, host: m.host, port: m.port,
+                        raw: raw, recognized: m.recognized)
     }
 
     // MARK: 测速（TCP 连接延迟；Hy2 是 UDP，同机同端口 TCP 延迟作线路参考）
 
-    func testOne(_ node: NodeItem) async {
+    func testOne(_ node: NodeItem, log: Bool = true) async {
         guard node.recognized, !node.host.isEmpty, node.port > 0 else { return }
         await MainActor.run { testingIDs.insert(node.id) }
-        let ms = await Store.tcpLatency(host: node.host, port: node.port)
+        // Hy2 是 UDP，节点端口通常不听 TCP，拿它测 TCP 必然超时/假结果；
+        // 改测同机 443 TCP 作线路延迟参考（v1.3.6）
+        let scheme = node.raw.lowercased()
+        let isHy2 = scheme.hasPrefix("hysteria2://") || scheme.hasPrefix("hy2://")
+        let ms = await Store.tcpLatency(host: node.host, port: isHy2 ? 443 : node.port)
         await MainActor.run {
             testingIDs.remove(node.id)
-            if let ms { latencies[node.id] = ms } else { latencies.removeValue(forKey: node.id) }
+            if let ms {
+                latencies[node.id] = ms
+                timedOutIDs.remove(node.id)
+            } else {
+                latencies.removeValue(forKey: node.id)
+                timedOutIDs.insert(node.id)
+            }
         }
-        LogStore.shared.add("测速「\(node.name)」：\(ms.map { "\($0) ms" } ?? "超时")")
+        if log { LogStore.shared.add("测速「\(node.name)」：\(ms.map { "\($0) ms" } ?? "超时")") }
     }
 
     /// 批量测速，返回最快节点（自动选最快开启时已选中它）
@@ -447,10 +773,10 @@ final class Store: ObservableObject {
         defer { Task { @MainActor in self.isTestingAll = false } }
         var index = 0
         while index < targets.count {
-            let chunk = Array(targets[index..<min(index + 6, targets.count)])
+            let chunk = Array(targets[index..<min(index + 3, targets.count)])
             await withTaskGroup(of: Void.self) { group in
                 for node in chunk {
-                    group.addTask { await self.testOne(node) }
+                    group.addTask { await self.testOne(node, log: false) }
                 }
             }
             index += chunk.count
@@ -467,24 +793,64 @@ final class Store: ObservableObject {
         return fastest
     }
 
-    static func physicalInterfaceType() -> NWInterface.InterfaceType {
+    /// 物理网卡类型（wifi/cellular）。NWPathMonitor 必须 start 后才有路径，
+    /// 旧版没 start 就读 currentPath 拿到空路径回退 .other，而 VPN 隧道
+    /// 接口类型正是 .other，测速流量全被塞进当前隧道：嵌套连接大批超时、
+    /// 个别被本地协议栈应答出 2-3ms 假延迟（2026-12-28 真机实锤，v1.3.6 修）。
+    private static var cachedInterface: NWInterface.InterfaceType?
+    static func physicalInterfaceType() -> NWInterface.InterfaceType? {
+        if let cachedInterface { return cachedInterface }
         let monitor = NWPathMonitor()
-        let path = monitor.currentPath
+        let sem = DispatchSemaphore(value: 0)
+        var result: NWInterface.InterfaceType?
+        monitor.pathUpdateHandler = { path in
+            if path.usesInterfaceType(.wifi) { result = .wifi }
+            else if path.usesInterfaceType(.cellular) { result = .cellular }
+            else if path.usesInterfaceType(.wiredEthernet) { result = .wiredEthernet }
+            sem.signal()
+        }
+        monitor.start(queue: DispatchQueue(label: "fy.path"))
+        _ = sem.wait(timeout: .now() + 0.5)
         monitor.cancel()
-        if path.usesInterfaceType(.wifi) { return .wifi }
-        if path.usesInterfaceType(.cellular) { return .cellular }
-        if path.usesInterfaceType(.wiredEthernet) { return .wiredEthernet }
-        return .other
+        cachedInterface = result
+        return result
     }
 
-    static func tcpLatency(host: String, port: Int, timeout: Double = 3) async -> Int? {
+    /// 保真测速：物理网卡直连 TCP 握手计时（绕开已连接的隧道），
+    /// 测 2 次取较小值压波动；超时重试一次；公网节点 <10ms 判测法失真丢弃
+    /// （日本最快也要 25ms+，美国 120ms+，2-3ms 只可能是本地应答）。
+    static func tcpLatency(host: String, port: Int, timeout: Double = 5) async -> Int? {
+        var samples: [Int] = []
+        for attempt in 0..<3 {
+            if samples.count >= 2 { break }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 150_000_000) }
+            if let ms = await tcpOnce(host: host, port: port, timeout: timeout) {
+                if ms < 10 && !isPrivateHost(host) { continue } // 失真样本，丢弃重试
+                samples.append(ms)
+            }
+        }
+        return samples.min()
+    }
+
+    private static func isPrivateHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "localhost" || h.hasPrefix("127.") || h.hasPrefix("10.")
+            || h.hasPrefix("192.168.") || h.hasPrefix("172.16.") || h.hasPrefix("172.17.")
+            || h.hasPrefix("172.18.") || h.hasPrefix("172.19.") || h.hasPrefix("172.2")
+            || h.hasPrefix("172.30.") || h.hasPrefix("172.31.")
+    }
+
+    private static func tcpOnce(host: String, port: Int, timeout: Double) async -> Int? {
         guard port > 0, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             return nil
         }
         return await withCheckedContinuation { cont in
             let params = NWParameters.tcp
-            // 强制走物理网卡直连测速，避免已开的其他 VPN 隧道本地应答出假延迟
-            params.requiredInterfaceType = Store.physicalInterfaceType()
+            // 强制走物理网卡直连测速，绕开已连接的 VPN 隧道（拿不到物理
+            // 网卡时不设 required，避免 .other 误绑隧道）
+            if let iface = Store.physicalInterfaceType() {
+                params.requiredInterfaceType = iface
+            }
             params.prohibitExpensivePaths = false
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
             let lock = NSLock()
@@ -508,7 +874,7 @@ final class Store: ObservableObject {
                     break
                 }
             }
-            conn.start(queue: .global(qos: .utility))
+            conn.start(queue: .global(qos: .userInitiated))
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                 finish(nil)
             }
@@ -521,11 +887,30 @@ final class Store: ObservableObject {
 final class VPNManager: ObservableObject {
     @Published var status: NEVPNStatus = .invalid
     @Published var message: String = ""
+    /// 点连接后立即置位，界面马上显示「连接中」，不等保存/启动回调
+    @Published var pendingStart = false
+    /// 本次连接成功时刻（首页连接时长计时；落盘以便 App 重开后仍按真实起点计）
+    @Published var connectedSince: Date?
+    private let connectedSinceKey = "vpn.connectedSince"
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
+    // 自动切换内核：默认 sing-box，连续两次判定差（观察≥1分钟）切另一内核试，
+    // 好留不好切回，冷却5分钟防横跳；手动锁定时不自动切。
+    private var lastNode: NodeItem?
+    private var lastMode: String = "rule"
+    private var monitorTimer: Timer?
+    private var badCount = 0
+    private var firstBadAt: Date?
+    private var cooldownUntil: Date = .distantPast
+    private var trialCore: CoreKind?
+    private var trialSince: Date?
+    private var probing = false
+    private var prewarmedConfigs: [String: String] = [:]
+    private var switchStartedAt: Date?
 
-    var isOn: Bool { status == .connected || status == .connecting || status == .reasserting }
+    var isOn: Bool { pendingStart || status == .connected || status == .connecting || status == .reasserting }
     var statusText: String {
+        if pendingStart && status != .connected { return "连接中…" }
         switch status {
         case .invalid: return "无配置"
         case .disconnected: return "未连接"
@@ -538,6 +923,8 @@ final class VPNManager: ObservableObject {
     }
 
     init() {
+        let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
+        if stored > 0 { connectedSince = Date(timeIntervalSince1970: stored) }
         observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
@@ -551,7 +938,28 @@ final class VPNManager: ObservableObject {
         if old != status {
             LogStore.shared.add("VPN状态 \(old.rawValue)→\(status.rawValue)（\(statusText)）")
         }
+        if status == .connected {
+            pendingStart = false
+            if let t = switchStartedAt {
+                LogStore.shared.add("切核断流窗口约 \(String(format: "%.1f", Date().timeIntervalSince(t))) 秒（停旧隧道到新内核连上）")
+                switchStartedAt = nil
+            }
+            startCoreMonitor()
+            if connectedSince == nil {
+                let stored = UserDefaults.standard.double(forKey: connectedSinceKey)
+                let since = stored > 0 ? Date(timeIntervalSince1970: stored) : Date()
+                connectedSince = since
+                UserDefaults.standard.set(since.timeIntervalSince1970, forKey: connectedSinceKey)
+            }
+        }
+        if manager != nil && (status == .disconnected || status == .invalid) {
+            stopCoreMonitor()
+            connectedSince = nil
+            UserDefaults.standard.removeObject(forKey: connectedSinceKey)
+        }
         if (old == .connecting || old == .reasserting) && status == .disconnected {
+            pendingStart = false
+            noteCoreBad(reason: "连接/重连失败")
             message = "连接失败，正在读取隧道错误…"
             // 读系统记录的断开错误：扩展失败时把 stage 写进 NSError 回传，
             // 进程已退出时这是唯一真实原因（不依赖 App Group）。
@@ -580,8 +988,11 @@ final class VPNManager: ObservableObject {
     /// 隧道扩展标识符必须跟随主 App 当前 bundleId：全能签重签会改 bundleId
     /// （扩展随之变成 <新id>.tunnel），写死 com.shiluo.fuyaopro.tunnel 时
     /// 系统找不到 provider，扩展根本不启动，只报 code=12 内部错误。
+    static var appBundleID: String {
+        Bundle.main.bundleIdentifier ?? "com.shiluo.fuyaopro"
+    }
     static var providerBundleID: String {
-        (Bundle.main.bundleIdentifier ?? "com.shiluo.fuyaopro") + ".tunnel"
+        CoreSelector.current.providerBundleID(appBundleID: appBundleID)
     }
 
     static func ownManager(_ managers: [NETunnelProviderManager]?) -> NETunnelProviderManager? {
@@ -589,7 +1000,7 @@ final class VPNManager: ObservableObject {
         // 旧版写死 id 的残留配置也接管过来，start 时会用动态 id 覆盖它。
         managers?.first {
             let pid = ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-            return pid == providerBundleID || pid == "com.shiluo.fuyaopro.tunnel"
+            return CoreKind.isOwnProviderBundleID(pid, appBundleID: appBundleID)
                 || (pid?.hasSuffix(".tunnel") == true && $0.localizedDescription == "扶摇Pro")
         }
     }
@@ -608,6 +1019,11 @@ final class VPNManager: ObservableObject {
     }
 
     func stop() {
+        stopCoreMonitor()
+        trialCore = nil; badCount = 0; firstBadAt = nil
+        pendingStart = false
+        connectedSince = nil
+        UserDefaults.standard.removeObject(forKey: connectedSinceKey)
         manager?.connection.stopVPNTunnel()
         message = "已断开"
         LogStore.shared.add("已断开连接")
@@ -624,34 +1040,76 @@ final class VPNManager: ObservableObject {
     }
 
     func start(node: NodeItem?, mode: String) {
-        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let error {
-                    self.message = "读取配置失败：\(error.localizedDescription)"
-                    LogStore.shared.add(self.message)
-                    return
+        lastNode = node; lastMode = mode
+        // 切核预热：双核配置提前生成缓存，切换时零生成等待
+        if let node {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var cache: [String: String] = [:]
+                for kind in CoreKind.allCases {
+                    if let plan = CoreEngines.engine(for: kind).makeLaunchPlan(
+                        node: NodeModel(item: node), mode: RoutingMode(mode),
+                        appBundleID: VPNManager.appBundleID) {
+                        cache[kind.rawValue] = plan.providerConfiguration["config"] as? String
+                    }
                 }
-                guard let node, !node.raw.isEmpty,
-                      let config = SingBoxConfig.makeConfig(rawLink: node.raw, mode: mode) else {
+                DispatchQueue.main.async { self?.prewarmedConfigs = cache }
+            }
+        }
+        // 立即进入连接中状态，不等 loadAll/save/load 三段回调才动界面
+        pendingStart = true
+        if let node { message = "正在连接「\(node.name)」" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            guard let self, self.pendingStart, self.status != .connected,
+                  self.status != .connecting, self.status != .reasserting else { return }
+            self.pendingStart = false
+        }
+        let proceed: ([NETunnelProviderManager]?) -> Void = { [weak self] managers in
+            // 配置生成挪到后台队列：点连接瞬间主线程只置 pendingStart，
+            // 不再同步拼配置卡住界面（v1.3.5）。
+            DispatchQueue.global(qos: .userInitiated).async {
+                let engine = CoreEngines.current
+                let plan = node.flatMap { n -> CoreLaunchPlan? in
+                    guard !n.raw.isEmpty else { return nil }
+                    return engine.makeLaunchPlan(node: NodeModel(item: n),
+                                                 mode: RoutingMode(mode),
+                                                 appBundleID: VPNManager.appBundleID)
+                }
+                DispatchQueue.main.async {
+                guard let self else { return }
+                guard let node, let plan else {
+                    self.pendingStart = false
                     self.message = "先登录拉节点，或手动导入并选中一个支持的节点（Hy2/VLESS/Trojan/SS）"
                     LogStore.shared.add(self.message)
                     return
                 }
                 let m = VPNManager.ownManager(managers) ?? NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
-                proto.providerBundleIdentifier = VPNManager.providerBundleID
-                proto.serverAddress = node.address
-                proto.providerConfiguration = ["config": config, "nodeName": node.name]
+                proto.providerBundleIdentifier = plan.providerBundleID
+                proto.serverAddress = plan.serverAddress
+                proto.providerConfiguration = plan.providerConfiguration
                 m.protocolConfiguration = proto
                 m.localizedDescription = "扶摇Pro"
                 m.isEnabled = true
                 self.manager = m
-                LogStore.shared.add("App标识符 \(Bundle.main.bundleIdentifier ?? "?")，隧道标识符 \(VPNManager.providerBundleID)")
+                LogStore.shared.add("内核 \(plan.core.displayName)，App标识符 \(Bundle.main.bundleIdentifier ?? "?")，隧道标识符 \(plan.providerBundleID)")
+                // 诊断信标（只报 bundleId 到自家服务器，区分扩展没拉起/拉起后死）
+                if var comps = URLComponents(string: "https://status.shiluo.net/fuyao-beacon") {
+                    comps.queryItems = [URLQueryItem(name: "src", value: "app"),
+                                        URLQueryItem(name: "stage", value: "start"),
+                                        URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
+                                        URLQueryItem(name: "core", value: plan.core.rawValue),
+                                        URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7")]
+                    if let url = comps.url {
+                        var req = URLRequest(url: url, timeoutInterval: 5)
+                        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+                    }
+                }
                 m.saveToPreferences { [weak self] saveError in
                     DispatchQueue.main.async {
                         guard let self else { return }
                         if let saveError {
+                            self.pendingStart = false
                             self.message = "保存失败：\((saveError as NSError).domain) code=\((saveError as NSError).code) \(saveError.localizedDescription)"
                             LogStore.shared.add(self.message)
                             return
@@ -664,6 +1122,7 @@ final class VPNManager: ObservableObject {
                                     self?.message = "正在连接「\(node.name)」"
                                     LogStore.shared.add("连接「\(node.name)」（\(mode) 模式）")
                                 } catch {
+                                    self?.pendingStart = false
                                     self?.message = "启动失败：\((error as NSError).domain) code=\((error as NSError).code) \(error.localizedDescription)"
                                     LogStore.shared.add(self?.message ?? "连接失败")
                                 }
@@ -671,6 +1130,22 @@ final class VPNManager: ObservableObject {
                             }
                         }
                     }
+                }
+                }
+            }
+        }
+        if let cached = manager {
+            proceed([cached])
+        } else {
+            NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        self?.pendingStart = false
+                        self?.message = "读取配置失败：\(error.localizedDescription)"
+                        LogStore.shared.add(self?.message ?? "读取配置失败")
+                        return
+                    }
+                    proceed(managers)
                 }
             }
         }
@@ -721,6 +1196,84 @@ final class VPNManager: ObservableObject {
         }
     }
 
+    // MARK: 自动切换内核监测
+    private var autoCoreEnabled: Bool {
+        UserDefaults.standard.object(forKey: "coreAuto") as? Bool ?? true
+    }
+    private func startCoreMonitor() {
+        guard monitorTimer == nil else { return }
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.probeCore()
+        }
+    }
+    private func stopCoreMonitor() {
+        monitorTimer?.invalidate(); monitorTimer = nil
+    }
+    private func probeCore() {
+        guard autoCoreEnabled, status == .connected, !probing else { return }
+        probing = true
+        let begin = Date()
+        var req = URLRequest(url: URL(string: "https://www.gstatic.com/generate_204")!, timeoutInterval: 6)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.probing = false
+                let ms = Int(Date().timeIntervalSince(begin) * 1000)
+                let ok = err == nil && (resp as? HTTPURLResponse)?.statusCode == 204
+                if ok && ms <= 1500 {
+                    self.badCount = 0; self.firstBadAt = nil
+                    if let trial = self.trialCore, let since = self.trialSince,
+                       Date().timeIntervalSince(since) >= 60 {
+                        LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
+                        self.trialCore = nil; self.trialSince = nil
+                    }
+                } else {
+                    self.noteCoreBad(reason: ok ? "延迟过高 \(ms)ms" : "探测超时/失败")
+                }
+            }
+        }.resume()
+    }
+    private func noteCoreBad(reason: String) {
+        guard autoCoreEnabled, lastNode != nil else { return }
+        // 试运行内核也差：切回原内核
+        if let trial = trialCore, let since = trialSince,
+           Date().timeIntervalSince(since) >= 60 {
+            let back: CoreKind = trial == .mihomo ? .singBox : .mihomo
+            trialCore = nil; trialSince = nil; badCount = 0; firstBadAt = nil
+            cooldownUntil = Date().addingTimeInterval(300)
+            LogStore.shared.add("自动切换：\(trial.displayName) 试运行仍差（\(reason)），切回 \(back.displayName)，冷却5分钟")
+            switchCore(to: back)
+            return
+        }
+        if firstBadAt == nil { firstBadAt = Date() }
+        badCount += 1
+        LogStore.shared.add("内核监测判定差 \(badCount)/2：\(reason)（当前 \(CoreSelector.current.displayName)）")
+        guard badCount >= 2, let first = firstBadAt,
+              Date().timeIntervalSince(first) >= 60,
+              Date() >= cooldownUntil else { return }
+        let cur = CoreSelector.current
+        let next: CoreKind = cur == .singBox ? .mihomo : .singBox
+        badCount = 0; firstBadAt = nil
+        trialCore = next; trialSince = Date()
+        cooldownUntil = Date().addingTimeInterval(300)
+        LogStore.shared.add("自动切换：\(cur.displayName) 连续两次判定差，切 \(next.displayName) 试运行")
+        message = "当前内核不稳定，自动切换到 \(next.displayName) 试运行…"
+        switchCore(to: next)
+    }
+    private func switchCore(to kind: CoreKind) {
+        CoreSelector.current = kind
+        NotificationCenter.default.post(name: Notification.Name("FuyaoCoreSwitched"), object: kind.rawValue)
+        guard let node = lastNode else { return }
+        // iOS 双扩展单活：系统层面必须停旧隧道再起新隧道，无法同隧道热切换；
+        // 预热配置+缩短间隔把断流压到系统停起的最小窗口（真机实测为准）。
+        switchStartedAt = Date()
+        manager?.connection.stopVPNTunnel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.start(node: node, mode: self?.lastMode ?? "rule")
+        }
+    }
+
     func deleteConfig() {
         manager?.connection.stopVPNTunnel()
         manager?.removeFromPreferences { [weak self] error in
@@ -761,14 +1314,10 @@ struct LoginView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 12) {
                     VStack(spacing: 8) {
-                        Text("扶")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(FY.bg)
-                            .frame(width: 44, height: 44)
-                            .background(FY.accent, in: RoundedRectangle(cornerRadius: 13))
-                        Text("扶摇Pro").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
+                        FuyaoLogoView(size: 72, cornerRadius: 20)
+                        Text("扶摇Pro").font(.system(size: 24, weight: .bold)).foregroundColor(FY.text)
                         Text("登录扶摇账号，节点自动下发，不用复制订阅")
-                            .font(.system(size: 12)).foregroundColor(FY.muted)
+                            .font(.system(size: 14)).foregroundColor(FY.muted)
                     }
                     .padding(.top, 36).padding(.bottom, 4)
 
@@ -788,11 +1337,13 @@ struct LoginView: View {
                             Button { showPassword.toggle() } label: {
                                 Image(systemName: showPassword ? "eye.slash" : "eye")
                                     .font(.system(size: 13)).foregroundColor(FY.muted)
+                                    .frame(width: 30, height: 30)
+                                    .fyGlassButton(cornerRadius: 15)
                             }
+                            .buttonStyle(FYPressStyle())
                         }
                         .padding(.horizontal, 12).padding(.vertical, 11)
-                        .background(FY.panel2, in: RoundedRectangle(cornerRadius: 11))
-                        .overlay(RoundedRectangle(cornerRadius: 11).stroke(FY.line, lineWidth: 1))
+                        .fyGlassField(cornerRadius: 16)
 
                         TurnstileView(token: $turnstileToken, status: $turnstileStatus,
                                       resetSignal: resetSignal)
@@ -813,27 +1364,32 @@ struct LoginView: View {
                             HStack(spacing: 6) {
                                 if busy { ProgressView().tint(FY.bg).scaleEffect(0.8) }
                                 Text(busy ? "登录中…" : "登录并拉取节点")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 16, weight: .bold))
                             }
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .background(FY.accent, in: RoundedRectangle(cornerRadius: 11))
-                            .foregroundColor(FY.bg)
+                            .frame(maxWidth: .infinity).padding(.vertical, 15)
+                            .fyGlassButton(cornerRadius: 18, tint: FY.accent, prominent: true)
+                            .foregroundColor(Color(red: 0.016, green: 0.188, blue: 0.122))
                         }
+                        .buttonStyle(FYPressStyle())
                         .disabled(busy)
                         .opacity(busy ? 0.7 : 1)
                     }
                     .padding(14).fyCard()
 
-                    HStack(spacing: 10) {
-                        Button { showWebLogin = true } label: {
-                            Text("网页登录").font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .fyCard().foregroundColor(FY.accent)
-                        }
-                        Button { onManual() } label: {
-                            Text("手动导入（备用）").font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .fyCard().foregroundColor(FY.text)
+                    FYGlassGroup {
+                        HStack(spacing: 10) {
+                            Button { showWebLogin = true } label: {
+                                Text("网页登录").font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
+                            }
+                            .buttonStyle(FYPressStyle())
+                            Button { onManual() } label: {
+                                Text("手动导入（备用）").font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    .fyGlassButton(cornerRadius: 20).foregroundColor(FY.text)
+                            }
+                            .buttonStyle(FYPressStyle())
                         }
                     }
                     Button {
@@ -841,7 +1397,10 @@ struct LoginView: View {
                     } label: {
                         Text("没有账号 / 续费套餐：去官网 fuyao888.top")
                             .font(.system(size: 12)).foregroundColor(FY.muted)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .fyGlassButton(cornerRadius: 16)
                     }
+                    .buttonStyle(FYPressStyle())
                     Text("密码只发给扶摇官网校验，不保存在手机里；登录态存钥匙串")
                         .font(.system(size: 11)).foregroundColor(FY.muted)
                         .padding(.bottom, 24)
@@ -878,8 +1437,7 @@ struct LoginView: View {
                 .textInputAutocapitalization(.never).disableAutocorrection(true)
         }
         .padding(.horizontal, 12).padding(.vertical, 11)
-        .background(FY.panel2, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(FY.line, lineWidth: 1))
+        .fyGlassField(cornerRadius: 16)
     }
 
     private func login() {
@@ -917,12 +1475,11 @@ struct LoginView: View {
 // MARK: - 主界面
 
 enum FYTab: String, CaseIterable {
-    case home = "首页", nodes = "节点", logs = "日志", me = "我的"
+    case home = "首页", nodes = "节点", me = "我的"
     var icon: String {
         switch self {
         case .home: return "house"
         case .nodes: return "square.grid.2x2"
-        case .logs: return "list.bullet.rectangle"
         case .me: return "person.crop.circle"
         }
     }
@@ -936,11 +1493,15 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showImport = false
     @State private var showLoginAgain = false
+    @State private var showLogs = false
+    @State private var showCorePicker = false
     @State private var toast = ""
     @State private var qrDisplay: QRDisplayItem?
     @State private var updatingSub: String?
     @State private var newSub = ""
     @State private var didLaunchRefresh = false
+    @State private var pulse = false
+    @State private var tabDragX: CGFloat? = nil   // 底部导航拖动时手指 x（液态透镜跟随）
 
     var body: some View {
         Group {
@@ -961,6 +1522,30 @@ struct ContentView: View {
             ImportView { text in showToast(store.importText(text)) }
         }
         .sheet(item: $qrDisplay) { item in QRDisplayView(item: item) }
+        .sheet(isPresented: $showLogs) {
+            ZStack {
+                FYBackground()
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("日志").font(.system(size: 17, weight: .bold)).foregroundColor(FY.text)
+                        Spacer()
+                        Button { showLogs = false } label: {
+                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(FY.muted)
+                                .frame(width: 32, height: 32).fyGlassButton(cornerRadius: 16)
+                        }
+                    }
+                    .padding(.bottom, 10)
+                    logsPage
+                }
+                .padding(.horizontal, 14).padding(.top, 16)
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showCorePicker) {
+            CorePickerView(store: store) { msg in showToast(msg) }
+                .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $showLoginAgain) {
             LoginView(store: store, onLoggedIn: { msg in
                 showLoginAgain = false
@@ -992,12 +1577,11 @@ struct ContentView: View {
         ZStack {
             FYBackground()
             VStack(spacing: 0) {
-                header
+                if tab == .home { header }
                 Group {
                     switch tab {
                     case .home: homePage
                     case .nodes: nodesPage
-                    case .logs: logsPage
                     case .me: mePage
                     }
                 }
@@ -1005,35 +1589,33 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 6)
-            VStack {
-                Spacer()
-                tabBar.padding(.horizontal, 14).padding(.bottom, 10)
-            }
+        }
+        // 底部导航用 overlay(alignment:.bottom) 只占底部一条，
+        // 不再用全屏 VStack{Spacer} 覆盖层——那层会拦截下方内容的滚动手势，
+        // 表现为页面下半部分划不动。
+        .overlay(alignment: .bottom) {
+            tabBar.padding(.horizontal, 28).padding(.bottom, 10)
+        }
+        .overlay(alignment: .bottom) {
             if !toast.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(toast).font(.system(size: 12))
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Color.black.opacity(0.85), in: Capsule())
-                        .overlay(Capsule().stroke(FY.line, lineWidth: 1))
-                        .foregroundColor(FY.text)
-                        .padding(.bottom, 84)
-                }
-                .transition(.opacity)
+                Text(toast).font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .fyGlassStrong(cornerRadius: 24)
+                    .foregroundColor(FY.text)
+                    .padding(.bottom, 86)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("扶")
-                .font(.system(size: 12, weight: .bold)).foregroundColor(FY.bg)
-                .frame(width: 28, height: 28)
-                .background(FY.accent, in: RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 0) {
-                Text("扶摇Pro").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
+            FuyaoLogoView(size: 34, cornerRadius: 11)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("扶摇Pro").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
                 Text(store.session?.user.email ?? "手动模式（未登录）")
-                    .font(.system(size: 11)).foregroundColor(FY.muted).lineLimit(1)
+                    .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
             }
             Spacer()
             Button { refreshAll() } label: {
@@ -1042,16 +1624,16 @@ struct ContentView: View {
                         ProgressView().tint(FY.accent).scaleEffect(0.75)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.accent)
+                            .font(.system(size: 17, weight: .semibold)).foregroundColor(FY.text)
                     }
                 }
-                .frame(width: 34, height: 34).fyCard(cornerRadius: 17)
+                .frame(width: 36, height: 36).fyGlassButton(cornerRadius: 18)
             }
             .disabled(store.refreshing)
             Button { showImport = true } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold)).foregroundColor(FY.accent)
-                    .frame(width: 34, height: 34).fyCard(cornerRadius: 17)
+                    .font(.system(size: 18, weight: .semibold)).foregroundColor(FY.text)
+                    .frame(width: 36, height: 36).fyGlassButton(cornerRadius: 18)
             }
         }
         .padding(.bottom, 10)
@@ -1072,19 +1654,20 @@ struct ContentView: View {
 
     private var homePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 11) {
                 if store.sessionExpired {
                     banner("登录已失效，流量/到期是缓存数据", actionTitle: "重新登录") {
                         showLoginAgain = true
                     }
                 }
-                accountCard
                 connectCard
+                currentNodeCard
                 modeCard
+                trafficCard
                 quickNodeCard
-                Text("sing-box 内核 · 节点由扶摇账号自动下发")
+                Text("基于开源内核深度定制 · 节点由扶摇账号自动下发")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.bottom, 84)
+                    .padding(.bottom, 86)
             }
         }
     }
@@ -1097,59 +1680,141 @@ struct ContentView: View {
             Spacer()
             Button(actionTitle, action: action)
                 .font(.system(size: 12, weight: .semibold)).foregroundColor(FY.accent)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .fyGlassButton(cornerRadius: 14, tint: FY.accent)
+                .buttonStyle(FYPressStyle())
         }
         .padding(12).fyCard()
     }
 
-    private var accountCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    /// 首页流量卡（预览「本月流量」）：服务端只有已用/总量，无上下行拆分，不造数据
+    private var trafficCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let user = store.session?.user {
                 HStack(spacing: 8) {
-                    Text(planDisplayLabel(user))
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                    Text(user.planActive ? "生效中" : "未生效")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(user.planActive ? FY.bg : FY.warn)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(user.planActive ? FY.accent : FY.warn.opacity(0.18),
-                                    in: Capsule())
+                    Text("本月流量")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
-                    Text("到期 \(user.expiryText)")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
+                    Text("\(formatGb(user.trafficUsedGb)) / \(formatGb(user.trafficTotalGb)) GB")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(FY.text)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(FY.accent)
-                    Text("已用 \(formatGb(user.trafficUsedGb)) / 共 \(formatGb(user.trafficTotalGb)) GB")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
-                    Spacer()
-                    Text("\(store.fuyaoCount) 个扶摇节点")
-                        .font(.system(size: 11)).foregroundColor(FY.muted)
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(FY.panel2)
-                        Capsule().fill(user.trafficFraction > 0.9 ? FY.bad : FY.accent)
-                            .frame(width: geo.size.width * CGFloat(user.trafficFraction))
-                    }
-                }
-                .frame(height: 6)
-            } else {
+                trafficBar(user)
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("手动模式").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                        Text("登录扶摇账号后自动下发节点并显示流量/到期")
-                            .font(.system(size: 11)).foregroundColor(FY.muted)
-                    }
+                    Text("已用 \(formatGb(user.trafficUsedGb)) GB")
                     Spacer()
-                    Button("登录") { showLoginAgain = true }
-                        .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(FY.accent, in: Capsule())
+                    Text("到期 \(expiryShortText(user))")
+                    Spacer()
+                    Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
                 }
+                .font(.system(size: 12)).foregroundColor(FY.muted)
+            } else {
+                manualModePrompt
             }
         }
-        .padding(13).fyCard()
+        .padding(14).fyCard(cornerRadius: 22)
+    }
+
+    private var manualModePrompt: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("手动模式").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
+                Text("登录扶摇账号后自动下发节点并显示流量/到期")
+                    .font(.system(size: 11)).foregroundColor(FY.muted)
+            }
+            Spacer()
+            Button("登录") { showLoginAgain = true }
+                .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .fyGlassButton(cornerRadius: 16, tint: FY.accent, prominent: true)
+                .buttonStyle(FYPressStyle())
+        }
+    }
+
+    private func trafficBar(_ user: FuyaoUser) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.12))
+                Capsule().fill(LinearGradient(colors: user.trafficFraction > 0.9 ? [FY.bad, FY.bad] : [FY.accentDeep, FY.accent, FY.accentSoft], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: geo.size.width * CGFloat(user.trafficFraction))
+            }
+        }
+        .frame(height: 10)
+    }
+
+    private func expiryShortText(_ user: FuyaoUser) -> String {
+        guard let d = user.expiryDate else { return user.planActive ? "—" : "未开通" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    /// 我的页账号玻璃卡：头像 logo、邮箱、有效/未生效徽章（按真实状态）
+    private var meAccountCard: some View {
+        HStack(spacing: 13) {
+            FuyaoLogoView(size: 40, cornerRadius: 12)
+            if let user = store.session?.user {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(user.email)
+                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                        .lineLimit(1)
+                    Text("\(planDisplayLabel(user)) · \(user.planActive ? "有效期内" : "未开通/已到期")")
+                        .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+                }
+                Spacer()
+                Text(user.planActive ? "有效" : "未生效")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(user.planActive ? FY.accent : FY.warn)
+                    .padding(.horizontal, 11).padding(.vertical, 5)
+                    .background((user.planActive ? FY.accent : FY.warn).opacity(0.16), in: Capsule())
+                    .overlay(Capsule().stroke((user.planActive ? FY.accent : FY.warn).opacity(0.45), lineWidth: 1))
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手动模式").font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                    Text("未登录扶摇账号")
+                        .font(.system(size: 12)).foregroundColor(FY.muted)
+                }
+                Spacer()
+                Button("登录") { showLoginAgain = true }
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.bg)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent, prominent: true)
+                    .buttonStyle(FYPressStyle())
+            }
+        }
+        .padding(14).fyCard(cornerRadius: 24)
+    }
+
+    /// 我的页套餐流量卡（预览 400GB 大卡）
+    private func mePlanCard(_ user: FuyaoUser) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(formatGb(user.trafficTotalGb))
+                            .font(.system(size: 23, weight: .bold)).foregroundColor(FY.text)
+                        Text("GB").font(.system(size: 15, weight: .semibold)).foregroundColor(FY.muted)
+                    }
+                    Text("套餐流量").font(.system(size: 12)).foregroundColor(FY.muted)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("到期时间").font(.system(size: 12)).foregroundColor(FY.muted)
+                    Text(expiryShortText(user))
+                        .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                }
+            }
+            trafficBar(user)
+            HStack(spacing: 8) {
+                Text("已用 \(formatGb(user.trafficUsedGb)) GB")
+                Spacer()
+                Text("\(store.fuyaoCount) 个扶摇节点")
+                Spacer()
+                Text("剩余 \(formatGb(user.trafficLeftGb)) GB")
+            }
+            .font(.system(size: 12)).foregroundColor(FY.muted)
+        }
+        .padding(14).fyCard(cornerRadius: 24)
     }
 
     private func planDisplayLabel(_ user: FuyaoUser) -> String {
@@ -1167,34 +1832,118 @@ struct ContentView: View {
     }
 
     private var connectCard: some View {
-        VStack(spacing: 11) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(vpn.status == .connected ? FY.accent : (vpn.isOn ? FY.warn : FY.muted))
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(vpn.statusText).font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                    Text(store.selected.map { "当前：\($0.name) · \($0.proto)" } ?? "未选择节点")
-                        .font(.system(size: 11)).foregroundColor(FY.muted).lineLimit(1)
+        VStack(spacing: 0) {
+            Button { connectToggle() } label: {
+                ZStack {
+                    // 环境光晕（视觉中心）：柔和青绿光晕，已连接更亮
+                    Circle()
+                        .fill(RadialGradient(colors: [FY.accent.opacity(vpn.isOn ? 0.34 : 0.16), .clear],
+                                             center: .center, startRadius: 10, endRadius: 105))
+                        .frame(width: 210, height: 210)
+                        .blur(radius: 18)
+                    // 外圈玻璃环（多层玻璃结构）
+                    Circle()
+                        .fill(Color.white.opacity(0.05))
+                        .frame(width: 132, height: 132)
+                        .modifier(FYGlass(cornerRadius: 66, strong: true))
+                    Circle()
+                        .stroke(LinearGradient(colors: [Color.white.opacity(0.35), FY.accent.opacity(0.18)],
+                                               startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        .frame(width: 116, height: 116)
+                    // 连接中脉冲圈
+                    if vpn.pendingStart || vpn.status == .connecting || vpn.status == .reasserting {
+                        Circle()
+                            .stroke(FY.accent.opacity(0.55), lineWidth: 1.5)
+                            .frame(width: 144, height: 144)
+                    }
+                    // 内球：染色液态玻璃（已连接薄荷绿染色、未连接清玻璃），触摸形变
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: vpn.isOn
+                                ? [Color(red:0.03,green:0.20,blue:0.15).opacity(0.85), Color(red:0.01,green:0.08,blue:0.06).opacity(0.90)]
+                                : [Color.white.opacity(0.08), Color.white.opacity(0.02)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 96, height: 96)
+                        .fyGlassButton(cornerRadius: 48,
+                                       tint: vpn.isOn ? FY.accentDeep : nil,
+                                       prominent: false, live: true)
+                        .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                        .overlay(
+                            Ellipse().fill(RadialGradient(
+                                    colors: [Color.white.opacity(vpn.isOn ? 0.40 : 0.24), .clear],
+                                    center: .center, startRadius: 0, endRadius: 46))
+                                .frame(width: 70, height: 40)
+                                .offset(y: -25))
+                        .shadow(color: vpn.isOn ? FY.accentDeep.opacity(0.45) : .black.opacity(0.35),
+                                radius: 8, y: 5)
+                    Image(systemName: "power")
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundColor(vpn.isOn ? FY.accentSoft : .white.opacity(0.85))
+                        .shadow(color: FY.accent.opacity(vpn.isOn ? 0.9 : 0), radius: 12, y: 0)
+                }
+                .frame(width: 146, height: 146)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(vpn.isOn ? "断开连接" : "连接")
+            Text(vpn.statusText)
+                .font(.system(size: 19, weight: .bold)).foregroundColor(FY.text)
+                .padding(.top, 8)
+            if vpn.status == .connected, let since = vpn.connectedSince {
+                TimelineView(.periodic(from: since, by: 1)) { ctx in
+                    Text("\(durationText(since: since, now: ctx.date)) · \(modeName)")
+                        .font(.system(size: 14, design: .monospaced)).foregroundColor(FY.muted)
+                }
+                .padding(.top, 5)
+            } else {
+                Text(store.selected.map { "\($0.name) · \(modeHint)" } ?? "未选择节点，先去节点页选一个")
+                    .font(.system(size: 14)).foregroundColor(FY.muted).lineLimit(1)
+                    .padding(.top, 5)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
+    private var currentNodeCard: some View {
+        Button { tab = .nodes } label: {
+            HStack(spacing: 13) {
+                regionChip(store.selected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前节点").font(.system(size: 12)).foregroundColor(FY.muted)
+                    Text(store.selected?.name ?? "未选择")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text).lineLimit(1)
                 }
                 Spacer()
                 if let sel = store.selected, let ms = store.latencies[sel.id] {
-                    Text("\(ms) ms").font(.system(size: 13, weight: .semibold))
+                    Text("\(ms) ms").font(.system(size: 16, weight: .bold))
                         .foregroundColor(latencyColor(ms))
+                } else if let sel = store.selected, store.timedOutIDs.contains(sel.id) {
+                    Text("超时").font(.system(size: 15, weight: .bold)).foregroundColor(FY.bad)
+                } else {
+                    Text("-- ms").font(.system(size: 14)).foregroundColor(FY.faint)
                 }
+                Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(FY.faint)
             }
-            Button { connectToggle() } label: {
-                Text(vpn.isOn ? "断开" : "一键连接")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .background(vpn.isOn ? FY.panel2 : FY.accent,
-                                in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11)
-                        .stroke(vpn.isOn ? FY.bad.opacity(0.6) : Color.clear, lineWidth: 1))
-                    .foregroundColor(vpn.isOn ? FY.bad : FY.bg)
-            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .fyGlassButton(cornerRadius: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 26))
         }
-        .padding(13).fyCard()
+        .buttonStyle(FYPressStyle())
+    }
+
+    private func regionChip(_ node: NodeItem?) -> some View {
+        let code = node.map { iconText($0) } ?? "--"
+        let tint: Color = code == "JP" ? Color(red: 1, green: 0.45, blue: 0.45)
+            : code == "US" ? Color(red: 0.45, green: 0.72, blue: 1) : FY.accent
+        return Text(code)
+            .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+            .frame(width: 38, height: 38)
+            .background(LinearGradient(colors: [tint.opacity(0.55), tint.opacity(0.20)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: Circle())
+            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
     }
 
     private func connectToggle() {
@@ -1207,26 +1956,43 @@ struct ContentView: View {
     }
 
     private var modeCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("分流模式").font(.system(size: 13, weight: .semibold)).foregroundColor(FY.text)
-                Spacer()
-                Text(modeHint).font(.system(size: 11)).foregroundColor(FY.muted)
-            }
-            HStack(spacing: 6) {
-                ForEach([("rule", "规则"), ("global", "全局"), ("direct", "直连")], id: \.0) { item in
-                    Button { switchMode(item.0) } label: {
-                        Text(item.1).font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity).padding(.vertical, 9)
-                            .background(store.mode == item.0 ? FY.accent : FY.panel2,
-                                        in: RoundedRectangle(cornerRadius: 9))
-                            .foregroundColor(store.mode == item.0 ? FY.bg : FY.muted)
+        HStack(spacing: 0) {
+            ForEach([("rule", "规则", "RULE"), ("global", "全局", "GLOBAL"), ("direct", "直连", "DIRECT")], id: \.0) { item in
+                Button { switchMode(item.0) } label: {
+                    VStack(spacing: 1) {
+                        Text(item.1).font(.system(size: 14, weight: .semibold))
+                        Text(item.2).font(.system(size: 10, weight: .semibold)).opacity(0.75)
                     }
-                    .buttonStyle(.plain)
+                    .foregroundColor(store.mode == item.0 ? .white : FY.muted)
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+                    .background {
+                        if store.mode == item.0 {
+                            Capsule()
+                                .fill(Color.white.opacity(0.04))
+                                .fyGlassButton(cornerRadius: 20, tint: FY.accent)
+                        }
+                    }
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(13).fyCard()
+        .padding(4)
+        .fyCard(cornerRadius: 22)
+        .animation(.easeOut(duration: 0.18), value: store.mode)
+    }
+
+    private var modeName: String {
+        switch store.mode {
+        case "global": return "全局模式"
+        case "direct": return "直连模式"
+        default: return "规则模式"
+        }
+    }
+
+    private func durationText(since: Date, now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(since)))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 
     private var modeHint: String {
@@ -1266,11 +2032,17 @@ struct ContentView: View {
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundColor(FY.accent)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .fyGlassButton(cornerRadius: 14, tint: FY.accent)
                 }
+                .buttonStyle(FYPressStyle())
                 .disabled(store.isTestingAll || store.nodes.isEmpty)
                 Button { tab = .nodes } label: {
                     Text("全部").font(.system(size: 12, weight: .semibold)).foregroundColor(FY.muted)
+                        .padding(.horizontal, 11).padding(.vertical, 7)
+                        .fyGlassButton(cornerRadius: 14)
                 }
+                .buttonStyle(FYPressStyle())
             }
             if store.nodes.isEmpty {
                 Text(store.session == nil ? "点右上角 + 手动导入，或登录扶摇账号自动下发"
@@ -1296,11 +2068,11 @@ struct ContentView: View {
             }
             .padding(.top, 2)
         }
-        .padding(13).fyCard()
+        .padding(14).fyCard(cornerRadius: 22)
     }
 
     private func testAllNodes() {
-        if vpn.isOn { showToast("已连接时测速走隧道，结果仅供参考") }
+        if vpn.isOn { showToast("测速走物理网卡直连，不经过当前节点") }
         Task {
             let before = store.selectedID
             let fastest = await store.testAll()
@@ -1339,79 +2111,106 @@ struct ContentView: View {
 
     private var nodesPage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(FY.muted)
-                    TextField("搜索节点", text: $search)
-                        .font(.system(size: 13)).foregroundColor(FY.text)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12)).foregroundColor(FY.muted)
-                        }
+            LazyVStack(spacing: 11) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("节点").font(.system(size: 22, weight: .bold)).foregroundColor(FY.text)
+                        Text("\(store.nodes.count) 个节点 · 当前 \(store.selected?.name ?? "未选择")")
+                            .font(.system(size: 13)).foregroundColor(FY.muted).lineLimit(1)
                     }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(FY.panel, in: Capsule())
-                .overlay(Capsule().stroke(FY.line, lineWidth: 1))
-
-                HStack(spacing: 8) {
+                    Spacer()
+                    Button { showImport = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold)).foregroundColor(FY.text)
+                            .frame(width: 44, height: 44).fyGlassButton(cornerRadius: 22)
+                    }
+                    .accessibilityLabel("手动导入")
                     Button { testAllNodes() } label: {
                         HStack(spacing: 5) {
                             if store.isTestingAll {
                                 ProgressView().tint(FY.accent).scaleEffect(0.7)
                             } else {
-                                Image(systemName: "bolt").font(.system(size: 12))
+                                Image(systemName: "bolt.fill").font(.system(size: 13))
                             }
-                            Text("全部测速").font(.system(size: 12, weight: .semibold))
+                            Text(store.isTestingAll ? "测速中" : "测速")
+                                .font(.system(size: 14, weight: .semibold))
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .fyCard().foregroundColor(FY.accent)
+                        .foregroundColor(FY.accent)
+                        .padding(.horizontal, 18).frame(height: 44)
+                        .fyGlassButton(cornerRadius: 22, tint: FY.accent)
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                     .disabled(store.isTestingAll || store.nodes.isEmpty)
+                    .opacity(store.nodes.isEmpty ? 0.5 : 1)
+                }
+                .padding(.top, 8)
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(FY.muted)
+                        TextField("搜索节点", text: $search)
+                            .font(.system(size: 13)).foregroundColor(FY.text)
+                        if !search.isEmpty {
+                            Button { search = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12)).foregroundColor(FY.muted)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .fyGlassField(cornerRadius: 22)
                     Button { store.setSortByLatency(!store.sortByLatency) } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
-                            Text(store.sortByLatency ? "按延迟排序中" : "按延迟排序")
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 11))
+                            Text(store.sortByLatency ? "延迟排序中" : "按延迟排序")
                                 .font(.system(size: 12, weight: .semibold))
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .fyCard().foregroundColor(store.sortByLatency ? FY.accent : FY.text)
+                        .foregroundColor(store.sortByLatency ? FY.accent : FY.text)
+                        .padding(.horizontal, 13).padding(.vertical, 10)
+                        .fyGlassButton(cornerRadius: 22,
+                                       tint: store.sortByLatency ? FY.accent : nil)
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
 
                 if filteredNodes.isEmpty {
                     VStack(spacing: 5) {
                         Text("还没有节点").font(.system(size: 13, weight: .semibold)).foregroundColor(FY.text)
                         Text(store.session == nil ? "登录扶摇账号自动下发，或点 + 手动导入"
-                                                   : "点右上角刷新重新拉取节点")
+                                                   : "去「我的」更新订阅重新拉取节点")
                             .font(.system(size: 11)).foregroundColor(FY.muted)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 24).fyCard()
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(filteredNodes) { node in
+                            nodeRow(node, compact: false, inGroup: true)
+                            if node.id != filteredNodes.last?.id {
+                                Divider().background(FY.line.opacity(0.55))
+                                    .padding(.leading, 67).padding(.trailing, 13)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .fyCard(cornerRadius: 24)
                 }
-                ForEach(filteredNodes) { node in
-                    nodeRow(node, compact: false)
-                }
-                Text("长按节点：测速 / 二维码 / 复制 / 删除")
+                Text("延迟为物理网卡直连实测（Hy2 测同机 443）· 长按节点：测速 / 二维码 / 复制 / 删除")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.top, 2).padding(.bottom, 84)
+                    .padding(.top, 2).padding(.bottom, 86)
             }
         }
     }
 
-    private func nodeRow(_ node: NodeItem, compact: Bool) -> some View {
+    private func nodeRow(_ node: NodeItem, compact: Bool, inGroup: Bool = false) -> some View {
         let selected = node.id == store.selectedID
         return Button { selectNode(node) } label: {
             HStack(spacing: 10) {
-                Text(iconText(node))
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(selected ? FY.bg : FY.accentSoft)
-                    .frame(width: 38, height: 38)
-                    .background(selected ? FY.accent : FY.panel2,
-                                in: RoundedRectangle(cornerRadius: 10))
+                regionChip(node)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(node.name).font(.system(size: 13, weight: .semibold))
+                        Text(node.name).font(.system(size: 14, weight: .semibold))
                             .foregroundColor(FY.text).lineLimit(1)
                         Text(node.sourceLabel)
                             .font(.system(size: 10, weight: .semibold))
@@ -1419,30 +2218,49 @@ struct ContentView: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(FY.panel2, in: Capsule())
                     }
-                    Text(compact ? node.proto : "\(node.proto) · \(node.address)")
-                        .font(.system(size: 11)).foregroundColor(FY.muted).lineLimit(1)
+                    Text(transportLabel(node))
+                        .font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
                 }
                 Spacer()
                 if store.testingIDs.contains(node.id) {
                     ProgressView().tint(FY.accent).scaleEffect(0.7)
                 } else if let ms = store.latencies[node.id] {
-                    Text("\(ms) ms").font(.system(size: 12, weight: .semibold))
+                    Text("\(ms) ms").font(.system(size: 14, weight: .semibold))
                         .foregroundColor(latencyColor(ms))
+                } else if store.timedOutIDs.contains(node.id) {
+                    Text("超时").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.bad)
                 } else if node.recognized {
                     Text("-- ms").font(.system(size: 11)).foregroundColor(FY.muted)
                 }
                 if selected {
-                    Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
-                        .foregroundColor(FY.accent)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold)).foregroundColor(FY.accentSoft)
+                        .frame(width: 24, height: 24)
+                        .background(FY.accent.opacity(0.22), in: Circle())
+                        .overlay(Circle().stroke(FY.accent.opacity(0.55), lineWidth: 1))
+                        .shadow(color: FY.accent.opacity(0.45), radius: 6)
                 }
             }
-            .padding(compact ? 9 : 11)
-            .background(compact ? FY.panel2.opacity(0.55) : FY.panel,
-                        in: RoundedRectangle(cornerRadius: compact ? 11 : 14))
-            .overlay(RoundedRectangle(cornerRadius: compact ? 11 : 14)
-                .stroke(selected ? FY.accent.opacity(0.7) : FY.line, lineWidth: 1))
+            .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 10)
+            .background {
+                if selected {
+                    // 选中：柔和绿色光晕（透光渐变+细描边+外光晕），非实心绿
+                    RoundedRectangle(cornerRadius: 21, style: .continuous)
+                        .fill(LinearGradient(colors: [FY.accent.opacity(0.20), FY.accent.opacity(0.07)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .stroke(FY.accent.opacity(0.45), lineWidth: 1))
+                        .shadow(color: FY.accent.opacity(0.28), radius: 10)
+                } else if !compact && !inGroup {
+                    RoundedRectangle(cornerRadius: 21, style: .continuous)
+                        .fill(Color.white.opacity(0.045))
+                        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .stroke(Color.white.opacity(0.10), lineWidth: 1))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 21))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FYPressStyle())
         .contextMenu {
             Button { selectNode(node) } label: { Label("设为当前节点", systemImage: "checkmark") }
             if node.recognized {
@@ -1463,6 +2281,26 @@ struct ContentView: View {
                 store.deleteNode(node)
                 showToast(node.isFuyao ? "已删除，刷新后会重新下发" : "已删除「\(node.name)」")
             } label: { Label("删除节点", systemImage: "trash") }
+        }
+    }
+
+    /// 副标题「协议 · 传输」按节点链接真实类型：Hy2 走 UDP，VLESS/Trojan 看 type
+    /// 参数（默认 TCP），SS 双栈；查不到（未识别链接）才保留地址。
+    private func transportLabel(_ node: NodeItem) -> String {
+        guard node.recognized, let sep = node.raw.range(of: "://") else { return node.proto }
+        let scheme = String(node.raw[..<sep.lowerBound]).lowercased()
+        let type = URLComponents(string: node.raw)?.queryItems?
+            .first { $0.name.lowercased() == "type" }?.value?.lowercased() ?? ""
+        switch scheme {
+        case "hysteria2", "hy2":
+            return "\(node.proto) · UDP"
+        case "vless", "trojan":
+            let t = type == "ws" ? "WS" : type == "grpc" ? "gRPC" : "TCP"
+            return "\(node.proto) · \(t)"
+        case "ss":
+            return "\(node.proto) · TCP/UDP"
+        default:
+            return node.proto
         }
     }
 
@@ -1498,7 +2336,7 @@ struct ContentView: View {
                     } label: {
                         Text("查隧道状态").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.accent)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                     }
                     Button {
                         UIPasteboard.general.string = logs.plainText
@@ -1506,7 +2344,7 @@ struct ContentView: View {
                     } label: {
                         Text("复制日志").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.text)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.text)
                     }
                     Button {
                         logs.clear()
@@ -1514,14 +2352,14 @@ struct ContentView: View {
                     } label: {
                         Text("清空").font(.system(size: 12, weight: .semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 10)
-                            .fyCard().foregroundColor(FY.bad)
+                            .fyGlassButton(cornerRadius: 20).foregroundColor(FY.bad)
                     }
                 }
                 if logs.entries.isEmpty {
                     Text("还没有日志，登录、拉节点、连接、测速都会记在这里")
                         .font(.system(size: 12)).foregroundColor(FY.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(13).fyCard()
+                        .padding(14).fyCard(cornerRadius: 22)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(logs.entries) { entry in
@@ -1543,7 +2381,7 @@ struct ContentView: View {
                 }
                 Text("隧道内核日志在系统扩展里，这里记录 App 侧操作与隧道最近错误")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
-                    .padding(.bottom, 84)
+                    .padding(.bottom, 86)
             }
         }
     }
@@ -1552,54 +2390,168 @@ struct ContentView: View {
 
     private var mePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 8) {
-                accountCard
-                if store.session != nil {
-                    settingRow("刷新账号与节点", "流量、到期、节点一起更新") { refreshAll() }
-                    settingRow("去官网续费 / 买流量包", "fuyao888.top") {
-                        if let url = URL(string: FuyaoAPI.base) { UIApplication.shared.open(url) }
+            LazyVStack(spacing: 11) {
+                Text("我的").font(.system(size: 22, weight: .bold)).foregroundColor(FY.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+                if store.sessionExpired {
+                    banner("登录已失效，流量/到期是缓存数据", actionTitle: "重新登录") {
+                        showLoginAgain = true
                     }
-                } else {
-                    settingRow("登录扶摇账号", "自动下发节点，显示流量/到期") { showLoginAgain = true }
+                }
+                meAccountCard
+                if let user = store.session?.user {
+                    mePlanCard(user)
+                }
+
+                groupCard {
+                    iconRow(icon: "doc.text", title: "日志", sub: "连接与测速记录") { showLogs = true }
+                    rowDivider
+                    if store.session != nil {
+                        iconRow(icon: "arrow.clockwise", title: "更新订阅",
+                                sub: "流量、到期、节点一起更新",
+                                trailing: lastRefreshText) { refreshAll() }
+                        rowDivider
+                        iconRow(icon: "cart", title: "去官网续费 / 买流量包", sub: "fuyao888.top") {
+                            if let url = URL(string: FuyaoAPI.base) { UIApplication.shared.open(url) }
+                        }
+                    } else {
+                        iconRow(icon: "person.crop.circle", title: "登录扶摇账号",
+                                sub: "自动下发节点，显示流量/到期") { showLoginAgain = true }
+                    }
+                    rowDivider
+                    iconRow(icon: "cpu", title: "内核选择",
+                            sub: store.autoCore ? "自动切换（当前 \(store.coreKind.displayName)）" : "手动锁定 \(store.coreKind.displayName)") { showCorePicker = true }
+                    rowDivider
+                    toggleRow(icon: "bolt", title: "自动选最快",
+                              sub: "测速后自动切到延迟最低的节点",
+                              isOn: Binding(get: { store.autoFastest },
+                                            set: { store.setAutoFastest($0) }))
                 }
 
                 sectionTitle("手动备用")
-                settingRow("手动导入节点 / 订阅", "粘贴、扫码、相册识别") { showImport = true }
-                manualSubsCard
-                settingRow("清空手动节点", "只删手动/订阅节点，扶摇节点保留") {
-                    store.clearManualNodes()
-                    showToast("手动节点已清空")
-                }
-
-                sectionTitle("连接")
-                settingRow("VPN 状态", vpn.statusText) {
-                    vpn.load()
-                    showToast("状态已刷新：\(vpn.statusText)")
-                }
-                settingRow("删除 VPN 配置", "断开并移除系统里的配置") { vpn.deleteConfig() }
-
-                sectionTitle("关于")
-                settingRow("版本", "扶摇Pro 1.0 一期（sing-box 内核）") {
-                    showToast("登录自动订阅 · 测速 · 规则/全局/直连")
-                }
-                settingRow("开源声明", "内核 sing-box（Libbox），保留原协议") {
-                    showToast("深度定制客户端，内核为开源 sing-box")
-                }
-                if store.session != nil {
-                    Button {
-                        if vpn.isOn { vpn.stop() }
-                        store.logout()
-                        tab = .home
-                        showToast("已退出登录")
-                    } label: {
-                        Text("退出登录").font(.system(size: 13, weight: .semibold))
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .fyCard().foregroundColor(FY.bad)
+                groupCard {
+                    iconRow(icon: "square.and.arrow.down", title: "手动导入节点 / 订阅",
+                            sub: "粘贴、扫码、相册识别") { showImport = true }
+                    rowDivider
+                    iconRow(icon: "trash", title: "清空手动节点",
+                            sub: "只删手动/订阅节点，扶摇节点保留") {
+                        store.clearManualNodes()
+                        showToast("手动节点已清空")
                     }
                 }
-                Spacer(minLength: 84)
+                manualSubsCard
+
+                sectionTitle("连接")
+                groupCard {
+                    iconRow(icon: "antenna.radiowaves.left.and.right", title: "VPN 状态",
+                            sub: vpn.statusText) {
+                        vpn.load()
+                        showToast("状态已刷新：\(vpn.statusText)")
+                    }
+                    rowDivider
+                    iconRow(icon: "xmark.shield", title: "删除 VPN 配置",
+                            sub: "断开并移除系统里的配置") { vpn.deleteConfig() }
+                }
+
+                sectionTitle("关于")
+                groupCard {
+                    iconRow(icon: "info.circle", title: "关于扶摇Pro",
+                            sub: "液态玻璃 · 多内核深度定制",
+                            trailing: "v\(appVersionText)") {
+                        showToast("登录自动订阅 · 测速 · 规则/全局/直连")
+                    }
+                    rowDivider
+                    iconRow(icon: "doc.plaintext", title: "开源声明",
+                            sub: "基于开源内核深度定制，保留原许可证") {
+                        showToast("内核 sing-box / mihomo 均 GPL-3.0，可在内核选择里切换")
+                    }
+                    if store.session != nil {
+                        rowDivider
+                        iconRow(icon: "rectangle.portrait.and.arrow.right", title: "退出登录",
+                                sub: "扶摇节点一并清除，手动节点保留", danger: true) {
+                            if vpn.isOn { vpn.stop() }
+                            store.logout()
+                            tab = .home
+                            showToast("已退出登录")
+                        }
+                    }
+                }
+                Color.clear.frame(height: 92)
             }
         }
+    }
+
+    private var appVersionText: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7"
+    }
+
+    /// 上次账号刷新时间（session 落盘时刻），无记录不显示
+    private var lastRefreshText: String? {
+        guard let saved = store.session?.savedAt else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = Calendar.current.isDateInToday(saved) ? "'今天' HH:mm" : "MM-dd HH:mm"
+        return f.string(from: saved)
+    }
+
+    private var rowDivider: some View {
+        Divider().background(FY.line.opacity(0.55)).padding(.leading, 66)
+    }
+
+    private func groupCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        // 整组一整块真玻璃，行内透明——官方设置页的成组玻璃观感，
+        // 长列表只渲染几块玻璃不卡滚动
+        VStack(spacing: 0) { content() }
+            .padding(.vertical, 4)
+            .fyCard(cornerRadius: 24)
+    }
+
+    private func iconBadge(_ icon: String, danger: Bool = false) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(danger ? FY.bad : FY.accent)
+            .frame(width: 34, height: 34)
+            .fyGlassButton(cornerRadius: 12, tint: danger ? FY.bad : FY.accent,
+                           interactive: false)
+    }
+
+    private func iconRow(icon: String, title: String, sub: String,
+                         trailing: String? = nil, danger: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                iconBadge(icon, danger: danger)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(danger ? FY.bad : FY.text)
+                    Text(sub).font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+                }
+                Spacer()
+                if let trailing {
+                    Text(trailing).font(.system(size: 13)).foregroundColor(FY.muted)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.faint)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FYPressStyle())
+    }
+
+    private func toggleRow(icon: String, title: String, sub: String,
+                           isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            iconBadge(icon)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(FY.text)
+                Text(sub).font(.system(size: 12)).foregroundColor(FY.muted).lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: isOn).labelsHidden().tint(FY.accent)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
     }
 
     private func sectionTitle(_ s: String) -> some View {
@@ -1620,7 +2572,10 @@ struct ContentView: View {
                     else { store.addSubscription(t); newSub = ""; showToast("订阅已添加") }
                 }
                 .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.accent)
+                .padding(.horizontal, 13).padding(.vertical, 7)
+                .fyGlassButton(cornerRadius: 14, tint: FY.accent)
             }
+            .buttonStyle(FYPressStyle())
             ForEach(store.subscriptions, id: \.self) { sub in
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -1637,13 +2592,19 @@ struct ContentView: View {
                                 .font(.system(size: 13)).foregroundColor(FY.accent)
                         }
                     }
+                    .frame(width: 32, height: 32)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent)
+                    .buttonStyle(FYPressStyle())
                     .disabled(updatingSub != nil)
                     Button {
                         store.deleteSubscription(sub)
                         showToast("订阅已删除（已导入节点保留）")
                     } label: {
                         Image(systemName: "trash").font(.system(size: 13)).foregroundColor(FY.bad)
+                            .frame(width: 32, height: 32)
+                            .fyGlassButton(cornerRadius: 16, tint: FY.bad)
                     }
+                    .buttonStyle(FYPressStyle())
                 }
                 .padding(.vertical, 2)
             }
@@ -1653,7 +2614,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(13).fyCard()
+        .padding(14).fyCard(cornerRadius: 22)
     }
 
     private func hostOf(_ s: String) -> String {
@@ -1672,44 +2633,93 @@ struct ContentView: View {
         }
     }
 
-    private func settingRow(_ title: String, _ sub: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(FY.text)
-                    Text(sub).font(.system(size: 11)).foregroundColor(FY.muted).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundColor(FY.muted)
-            }
-            .padding(13).fyCard()
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: 底部导航
 
+    /// 底部液态玻璃导航：可点按，也可按住横向拖动——透镜跟随手指滑动，
+    /// 松手吸附到最近页签（iOS 26 原生液态玻璃 tab bar 的手感）。
+    /// 之前只有 Button 点按、透镜是静态渐变，所以「划不动、不是液态」。
     private var tabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(FYTab.allCases, id: \.self) { t in
-                Button { tab = t } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: t.icon).font(.system(size: 15))
-                        Text(t.rawValue).font(.system(size: 10))
-                    }
-                    .foregroundColor(tab == t ? FY.accent : FY.muted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(tab == t ? FY.panel2 : Color.clear,
-                                in: Capsule())
+        GeometryReader { geo in
+            let barW = geo.size.width
+            let itemW = (barW - 10) / CGFloat(FYTab.allCases.count)
+            let selIdx = CGFloat(FYTab.allCases.firstIndex(of: tab) ?? 0)
+            // 透镜 x：拖动时跟手指（钳制在栏内），否则停在选中项
+            let lensX: CGFloat = {
+                if let dx = tabDragX {
+                    return min(max(dx - itemW / 2, 5), barW - 5 - itemW)
                 }
-                .buttonStyle(.plain)
+                return 5 + selIdx * itemW
+            }()
+            ZStack(alignment: .topLeading) {
+                // 液态透镜（真 glassEffect，拖动时形变跟随）
+                tabLens
+                    .frame(width: itemW, height: 42)
+                    .offset(x: lensX, y: 5)
+                HStack(spacing: 0) {
+                    ForEach(FYTab.allCases, id: \.self) { t in
+                        Button { tab = t } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: t.icon).font(.system(size: 18))
+                                Text(t.rawValue).font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(tab == t ? .white : FY.muted)
+                            .frame(width: itemW, height: 42)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(5)
             }
+            .frame(width: barW, height: 52)
+            .fyGlassStrong(cornerRadius: 26)
+            .contentShape(RoundedRectangle(cornerRadius: 26))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .local)
+                    .onChanged { v in
+                        tabDragX = v.location.x
+                        let idx = Int((v.location.x - 5) / itemW)
+                        let clamped = min(max(idx, 0), FYTab.allCases.count - 1)
+                        let target = FYTab.allCases[clamped]
+                        if tab != target {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                tab = target
+                            }
+                        }
+                    }
+                    .onEnded { v in
+                        let idx = Int((v.location.x - 5) / itemW)
+                        let clamped = min(max(idx, 0), FYTab.allCases.count - 1)
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            tab = FYTab.allCases[clamped]
+                            tabDragX = nil
+                        }
+                    }
+            )
+            .animation(.easeOut(duration: 0.18), value: tab)
         }
-        .padding(5)
-        .background(FY.panel.opacity(0.96), in: Capsule())
-        .overlay(Capsule().stroke(FY.line, lineWidth: 1))
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .frame(height: 52)
+    }
+
+    @ViewBuilder
+    private var tabLens: some View {
+        if #available(iOS 26.0, *) {
+            Capsule()
+                .fill(Color.white.opacity(0.04))
+                .glassEffect(.regular.tint(FY.accent.opacity(0.22)).interactive(), in: Capsule())
+                .overlay(Capsule().stroke(
+                    LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.15)],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 9, y: 4)
+        } else {
+            Capsule()
+                .fill(LinearGradient(colors: [Color.white.opacity(0.36),
+                                              Color.white.opacity(0.15),
+                                              FY.accent.opacity(0.22)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                .shadow(color: .black.opacity(0.30), radius: 10, y: 5)
+        }
     }
 }
 
@@ -1729,6 +2739,9 @@ struct ImportView: View {
                 HStack {
                     Button("取消") { dismiss() }
                         .font(.system(size: 13)).foregroundColor(FY.muted)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .fyGlassButton(cornerRadius: 16)
+                        .buttonStyle(FYPressStyle())
                     Spacer()
                     Text("手动导入").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
                     Spacer()
@@ -1737,6 +2750,9 @@ struct ImportView: View {
                         dismiss()
                     }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(FY.accent)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .fyGlassButton(cornerRadius: 16, tint: FY.accent)
+                    .buttonStyle(FYPressStyle())
                 }
                 Text("备用入口：粘贴节点链接（hysteria2://、vless://、trojan://、ss://）或订阅链接，一行一个；也可以扫码或相册识别。只保存在本机。")
                     .font(.system(size: 11)).foregroundColor(FY.muted)
@@ -1748,8 +2764,9 @@ struct ImportView: View {
                             Text("扫码导入").font(.system(size: 13, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 11)
-                        .fyCard().foregroundColor(FY.accent)
+                        .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                     }
+                    .buttonStyle(FYPressStyle())
                     PhotoQRButton { codes in
                         if codes.isEmpty {
                             hint = "这张图里没识别到二维码，换一张清晰的试试"
@@ -1768,16 +2785,16 @@ struct ImportView: View {
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 170)
                     .padding(8)
-                    .background(FY.panel, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(FY.line, lineWidth: 1))
+                    .fyGlassField(cornerRadius: 18)
                     .textInputAutocapitalization(.never).disableAutocorrection(true)
                 Button {
                     if let s = UIPasteboard.general.string { text = s }
                 } label: {
                     Text("从剪贴板粘贴").font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 11)
-                        .fyCard().foregroundColor(FY.accent)
+                        .fyGlassButton(cornerRadius: 20).foregroundColor(FY.accent)
                 }
+                .buttonStyle(FYPressStyle())
                 Spacer()
             }
             .padding(14)
@@ -1791,3 +2808,110 @@ struct ImportView: View {
         }
     }
 }
+
+// MARK: - 内核选择（多内核第一阶段入口）
+
+struct CorePickerView: View {
+    @ObservedObject var store: Store
+    var onToast: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var showMihomoInfo = false
+
+    var body: some View {
+        ZStack {
+            FYBackground()
+            VStack(spacing: 8) {
+                HStack {
+                    Text("内核").font(.system(size: 17, weight: .bold)).foregroundColor(FY.text)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(FY.muted)
+                            .frame(width: 32, height: 32).fyGlassButton(cornerRadius: 16)
+                    }
+                }
+                .padding(.bottom, 6)
+
+                Button {
+                    store.setAutoCore(true)
+                    onToast("内核自动切换已开")
+                    dismiss()
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动切换（推荐）").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
+                            Text("默认 sing-box；连续两次判定差（观察≥1分钟）切 mihomo 试，好留不好切回，冷却防横跳")
+                                .font(.system(size: 11)).foregroundColor(FY.muted).multilineTextAlignment(.leading)
+                        }
+                        Spacer()
+                        if store.autoCore {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundColor(FY.accent)
+                        }
+                    }
+                    .padding(14)
+                    .fyGlassButton(cornerRadius: 22, tint: store.autoCore ? FY.accent : nil)
+                }
+                .buttonStyle(FYPressStyle())
+
+                ForEach(CoreKind.allCases, id: \.self) { kind in
+                    Button {
+                        if kind.isAvailable {
+                            store.setAutoCore(false)
+                            store.setCoreKind(kind)
+                            onToast("手动锁定内核：\(kind.displayName)")
+                            dismiss()
+                        } else {
+                            showMihomoInfo = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(kind.displayName)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(FY.text)
+                                    if !kind.isAvailable {
+                                        Text("筹备中")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(FY.warn)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(FY.panel2, in: Capsule())
+                                    }
+                                }
+                                Text(kind.detail)
+                                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            if !store.autoCore && store.coreKind == kind {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 18)).foregroundColor(FY.accent)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                            }
+                        }
+                        .padding(14)
+                        .fyGlassButton(cornerRadius: 22,
+                                       tint: !store.autoCore && store.coreKind == kind ? FY.accent : nil)
+                    }
+                    .buttonStyle(FYPressStyle())
+                }
+
+                Text("扶摇的节点解析、分流规则与调度是自研统一层，内核可插拔；sing-box 与 mihomo 单活切换，同一节点列表、订阅不用重拉。切换后重新点连接生效。")
+                    .font(.system(size: 11)).foregroundColor(FY.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.top, 16)
+        }
+        .alert("内核说明", isPresented: $showMihomoInfo) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("mihomo 为裁剪版 Clash 生态内核，独立隧道扩展单活运行。")
+        }
+    }
+}
+
+// build retrigger 20261228

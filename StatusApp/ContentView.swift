@@ -1,3 +1,4 @@
+// StatusApp 1.10.15 build27 - suspicious history retained, actual-pay labels
 import SwiftUI
 import ActivityKit
 import CryptoKit

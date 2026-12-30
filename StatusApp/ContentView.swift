@@ -1396,7 +1396,7 @@ struct FuyaoView: View {
                         .lineLimit(1)
                     if user.is_admin { badge("管理员", purple) }
                     if user.balance > 0 { badge("付费 ¥\(String(format: "%.2f", user.balance / 100))", purple) }
-                    if user.banned { badge("已禁用", .red) }
+                    if user.banned { badge("已封禁", .red) }
                     Spacer()
                     Text(user.plan ?? "未购套餐").font(.system(size: 12)).foregroundColor(muted)
                 }
@@ -1444,7 +1444,7 @@ struct FuyaoView: View {
                 adjustButton("-30天") { adjust(user, days: -30) }
             }
             if !user.is_admin {
-                Button(user.banned ? "启用账号" : "禁用账号") {
+                Button(user.banned ? "解封这个账号" : "封禁这个账号") {
                     adjust(user, banned: user.banned ? 0 : 1)
                 }
                 .font(.system(size: 13, weight: .semibold))

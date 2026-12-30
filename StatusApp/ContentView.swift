@@ -1395,6 +1395,7 @@ struct FuyaoView: View {
                     Text(user.email).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
                         .lineLimit(1)
                     if user.is_admin { badge("管理员", purple) }
+                    if user.balance > 0 { badge("付费 ¥\(String(format: "%.2f", user.balance / 100))", purple) }
                     if user.banned { badge("已禁用", .red) }
                     Spacer()
                     Text(user.plan ?? "未购套餐").font(.system(size: 12)).foregroundColor(muted)
@@ -1628,10 +1629,24 @@ struct FuyaoPayView: View {
                             Divider().padding(.vertical, 4)
                             Text("待付款（未传截图）\(waiting.count) 笔").font(.system(size: 13, weight: .semibold)).foregroundColor(muted)
                             ForEach(waiting) { o in
-                                HStack {
-                                    Text("\(o.email) · \(o.id)").font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
-                                    Spacer()
-                                    Text(money(o.amount)).font(.system(size: 12)).foregroundColor(muted)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("\(o.email) · \(o.id)").font(.system(size: 12)).foregroundColor(muted).lineLimit(1)
+                                        Spacer()
+                                        Text(money(o.amount)).font(.system(size: 12)).foregroundColor(muted)
+                                    }
+                                    Text("未传截图：核对支付宝到账后可手动确认").font(.system(size: 11)).foregroundColor(muted)
+                                    HStack(spacing: 10) {
+                                        Button { confirmAction = "confirm"; confirmTarget = o } label: {
+                                            Text(busyId == o.id ? "处理中…" : "手动确认到账 \(money(o.amount))")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                        }.buttonStyle(.borderedProminent).tint(greenInk).disabled(busyId != nil)
+                                        Button { confirmAction = "reject"; confirmTarget = o } label: {
+                                            Text("拒绝").font(.system(size: 14, weight: .semibold))
+                                                .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                        }.buttonStyle(.bordered).tint(.red).disabled(busyId != nil)
+                                    }
                                 }.padding(.vertical, 4)
                             }
                         }

@@ -1729,9 +1729,10 @@ struct FuyaoSuspiciousData: Decodable {
         let since: Double; let last_seen: Double
         let hit_count_24h: Int; let banned: Bool
         let is_test: Bool; let is_admin: Bool
+        let history: Bool; let last_suspicious_at: Double
         enum CodingKeys: String, CodingKey {
             case id, email, plan, device_limit, online_count, ips, provinces
-            case nodes, reasons, since, last_seen, hit_count_24h, banned, is_test, is_admin
+            case nodes, reasons, since, last_seen, hit_count_24h, banned, is_test, is_admin, history, last_suspicious_at
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1746,6 +1747,7 @@ struct FuyaoSuspiciousData: Decodable {
             banned = c.flexBool(.banned); is_test = c.flexBool(.is_test)
             // 契约里管理员本不应出现; 若后端带 is_admin, 前端也不给封禁按钮
             is_admin = c.flexBool(.is_admin)
+            history = c.flexBool(.history); last_suspicious_at = c.flexDouble(.last_suspicious_at)
         }
     }
     let ok: Bool; let now: Double; let collected_at: Double
@@ -1923,7 +1925,7 @@ struct FuyaoSuspiciousView: View {
                             .monospacedDigit()
                     }
                     if let data {
-                        Text("在线账号 \(data.online_total) 个 · 采集 \(clockText(data.collected_at))\(loading ? " · 刷新中…" : "")")
+                        Text("含近7天历史疑似，下线也保留可封禁 · 在线 \(data.online_total) 个 · 采集 \(clockText(data.collected_at))\(loading ? " · 刷新中…" : "")")
                             .font(.system(size: 13)).foregroundColor(muted).monospacedDigit()
                     } else {
                         Text(loading ? "加载中…" : "暂无数据")
@@ -2044,6 +2046,7 @@ struct FuyaoSuspiciousView: View {
                                 .font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
                                 .lineLimit(1)
                             if a.banned { badge("已封禁", .red) }
+                            if a.history { badge("历史疑似", .orange) }
                             if a.is_test || testSection { badge("测试", purple) }
                             if a.is_admin { badge("管理员", purple) }
                             Spacer()
@@ -2063,10 +2066,18 @@ struct FuyaoSuspiciousView: View {
                         infoRow("疑似原因",
                                 a.reasons.isEmpty ? "后端未提供" : a.reasons.joined(separator: "；"),
                                 color: a.reasons.isEmpty ? muted : Color.orange)
-                        infoRow("持续", "\(durationText(a.since)) · 最后在线 \(clockText(a.last_seen))")
+                        infoRow(a.history ? "最近触发" : "持续", a.history ? "\(clockText(a.last_suspicious_at)) · 最后在线 \(clockText(a.last_seen))" : "\(durationText(a.since)) · 最后在线 \(clockText(a.last_seen))")
                         infoRow("24h撞上限", "\(a.hit_count_24h) 次")
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)
+                if !testSection && !a.is_test && !a.is_admin {
+                    Button { confirmBan = !a.banned; confirmTarget = a } label: {
+                        Text(busyId == a.id ? "处理中…" : (a.banned ? "解封这个账号" : "封禁这个账号"))
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 11)
+                            .background(a.banned ? greenInk : Color.red).clipShape(Capsule())
+                    }.buttonStyle(.plain).disabled(busyId != nil)
+                }
                 if expanded {
                     Divider()
                     Text("在线 IP 明细（\(a.ips.count)）")
@@ -2084,18 +2095,6 @@ struct FuyaoSuspiciousView: View {
                     } else if a.is_admin {
                         Text("管理员账号，不提供封禁。")
                             .font(.system(size: 13)).foregroundColor(muted)
-                    } else {
-                        Button {
-                            confirmBan = !a.banned; confirmTarget = a
-                        } label: {
-                            Text(busyId == a.id ? "处理中…" : (a.banned ? "解封这个账号" : "封禁这个账号"))
-                                .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .background(a.banned ? greenInk : Color.red)
-                                .clipShape(Capsule())
-                        }.buttonStyle(.plain)
-                        .disabled(busyId != nil)
-                        .opacity(busyId != nil && busyId != a.id ? 0.5 : 1)
                     }
                 }
             }
@@ -3358,9 +3357,9 @@ struct SlsmsView: View, Equatable {
                         GlassCard {
                             VStack(spacing: 12) {
                                 HStack(spacing: 0) {
-                                    cell("今日订单", "\(d.today.orders)", blue)
-                                    cell("今日收入", money(d.today.revenue), greenInk)
-                                    cell("今日退款", money(d.today.refunds), Color.orange)
+                                    cell("今日下单", "\(d.today.orders)", blue)
+                                    cell("成功收入", money(d.today.revenue), greenInk)
+                                    cell("退回余额", money(d.today.refunds), Color.orange)
                                 }
                                 Divider()
                                 HStack(spacing: 0) {
@@ -3368,7 +3367,7 @@ struct SlsmsView: View, Equatable {
                                     cell("等验证码", "\(d.today.waiting)", blue)
                                     cell("充值到账", money(d.today.rechargePaid), purple)
                                 }
-                                Text("累计 \(d.total.orders) 单 · 收入 \(money(d.total.revenue)) · 退款 \(money(d.total.refunds))")
+                                Text("累计下单 \(d.total.orders) 单 · 成功收入 \(money(d.total.revenue)) · 退回余额 \(money(d.total.refunds))（退款不算收入）")
                                     .font(.system(size: 12)).foregroundColor(muted)
                             }
                         }

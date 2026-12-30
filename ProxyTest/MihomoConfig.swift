@@ -56,7 +56,7 @@ enum MihomoConfig {
         ipv6: false
         allow-lan: false
         unified-delay: true
-        tcp-concurrent: false
+        tcp-concurrent: true
         geodata-mode: false
         geo-auto-update: false
         profile:
@@ -69,21 +69,19 @@ enum MihomoConfig {
           respect-rules: true
           proxy-server-nameserver:
             - 223.5.5.5
-          nameserver:
+          direct-nameserver:
             - 223.5.5.5
-          fallback:
-            - https://1.1.1.1/dns-query
-          fallback-filter:
-            geoip: false
+          nameserver:
+            - https://1.1.1.1/dns-query#扶摇节点
         tun:
           enable: true
-          stack: gvisor
+          stack: mixed
           file-descriptor: __FY_TUN_FD__
           dns-hijack:
             - any:53
           auto-route: false
           auto-detect-interface: false
-          mtu: 1280
+          mtu: 1500
         proxies:
         \(proxy)
         proxy-groups:
@@ -166,6 +164,7 @@ enum MihomoConfig {
             }
         }
         if let flow = query["flow"], !flow.isEmpty { lines.append("    flow: \(esc(flow))") }
+        lines.append("    packet-encoding: xudp")
         switch (query["type"] ?? "tcp").lowercased() {
         case "ws":
             lines.append("    network: ws")

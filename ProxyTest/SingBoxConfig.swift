@@ -84,9 +84,10 @@ enum SingBoxConfig {
             "inbounds": [[
                 "type": "tun", "tag": "tun-in",
                 "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
-                "mtu": 1280,
+                "mtu": 1500, // v1.4.5 测速优化：1280 包数多、NE 扩展 CPU 开销大，公版客户端普遍 1500
                 "auto_route": true,
                 "stack": "mixed",
+                "endpoint_independent_nat": true,
             ]],
             "outbounds": [
                 outbound,
@@ -147,6 +148,7 @@ enum SingBoxConfig {
             "uuid": uuid,
         ]
         if let flow = q["flow"], !flow.isEmpty { ob["flow"] = flow }
+        ob["packet_encoding"] = "xudp" // UDP/QUIC 走 xudp，公版客户端同口径
         let security = (q["security"] ?? "").lowercased()
         if security == "reality" || security == "tls" {
             var tls: [String: Any] = ["enabled": true]

@@ -272,6 +272,7 @@ struct FuyaoLogoView: View {
 /// GeometryReader 锁屏尺寸+裁剪，防撑宽溢出撕裂。
 struct FYBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var start = Date()
 
     var body: some View {
@@ -281,7 +282,7 @@ struct FYBackground: View {
                                         Color(red: 0.008, green: 0.055, blue: 0.043),
                                         Color(red: 0.004, green: 0.032, blue: 0.026)],
                                startPoint: .top, endPoint: .bottom)
-                if reduceMotion {
+                if reduceMotion || scenePhase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled {
                     Canvas(opaque: true) { g, size in draw(g, size, 0) }
                 } else {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
@@ -911,6 +912,8 @@ final class VPNManager: ObservableObject {
     private var trialCore: CoreKind?
     private var trialSince: Date?
     private var probing = false
+    private var lastTrafficSample: (bytes: UInt64, at: Date)?
+    private var lastHighTrafficLogAt: Date = .distantPast
     private var prewarmedConfigs: [String: String] = [:]
     private var switchStartedAt: Date?
     private var startGeneration = 0
@@ -1245,8 +1248,48 @@ final class VPNManager: ObservableObject {
     private func stopCoreMonitor() {
         monitorTimer?.invalidate(); monitorTimer = nil
     }
+    /// 物理网卡累计收发字节（en0/pdp_ip*，不含 utun/lo0）。
+    private func physicalTrafficBytes() -> UInt64? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var total: UInt64 = 0
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let name = String(cString: cur.pointee.ifa_name)
+            if (name == "en0" || name.hasPrefix("pdp_ip")),
+               cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
+               let data = cur.pointee.ifa_data?.assumingMemoryBound(to: if_data.self).pointee {
+                total += UInt64(data.ifi_ibytes) + UInt64(data.ifi_obytes)
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return total > 0 ? total : nil
+    }
+    /// 近一个监测周期平均速率（B/s）；无样本返回 0。32 位计数回绕时按无样本处理。
+    private func recentTrafficRate() -> Double {
+        guard let bytes = physicalTrafficBytes() else { return 0 }
+        let now = Date()
+        defer { lastTrafficSample = (bytes, now) }
+        guard let last = lastTrafficSample, bytes >= last.bytes else { return 0 }
+        let dt = now.timeIntervalSince(last.at)
+        guard dt > 1, dt < 300 else { return 0 }
+        return Double(bytes - last.bytes) / dt
+    }
     private func probeCore() {
         guard autoCoreEnabled, status == .connected, !probing else { return }
+        // v1.4.5 测速优化（同 Windows 修法）：高流量（测速/下载把带宽占满）
+        // 时探测必然被挤超时，不能据此判差切核——流量本身就证明隧道在工作。
+        // 速率 >256KB/s（约2Mbps）跳过本轮判定并清零连续差计数。
+        let rate = recentTrafficRate()
+        if rate > 256 * 1024 {
+            badCount = 0; firstBadAt = nil
+            if Date().timeIntervalSince(lastHighTrafficLogAt) > 300 {
+                lastHighTrafficLogAt = Date()
+                LogStore.shared.add("内核监测：高流量中（约\(Int(rate / 1024))KB/s），跳过判定不切核")
+            }
+            return
+        }
         probing = true
         // 双端点探测：任一通就算通；延迟高只记录、永不判差。
         // v1.4.2 单端点 gstatic + >1500ms 判差，4G 下误判切核。

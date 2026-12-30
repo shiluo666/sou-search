@@ -295,7 +295,7 @@ final class PlatformInterfaceImpl: NSObject, LibboxPlatformInterfaceProtocol, Li
                 userInfo: [NSLocalizedDescriptionKey: "openTun 参数缺失"])
         }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = NSNumber(value: options.getMTU() > 0 ? options.getMTU() : 1280)
+        settings.mtu = NSNumber(value: options.getMTU() > 0 ? options.getMTU() : 1500)
 
         let inet4 = prefixes(options.getInet4Address())
         let inet6 = prefixes(options.getInet6Address())

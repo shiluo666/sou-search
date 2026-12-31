@@ -285,7 +285,7 @@ struct FYBackground: View {
                 if reduceMotion || scenePhase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled {
                     Canvas(opaque: true) { g, size in draw(g, size, 0) }
                 } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) // 只限背景光雾/粒子30fps，UI滚动/点击/导航保持系统高刷 { ctx in
                         Canvas(opaque: true) { g, size in
                             draw(g, size, ctx.date.timeIntervalSince(start))
                         }

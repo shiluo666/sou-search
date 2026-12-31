@@ -36,7 +36,12 @@ enum MihomoConfig {
         case "global":
             rules = ["MATCH,扶摇节点"]
         default:
-            rules = cnFallback.map {
+            // v1.4.9：测速域名强制走代理排最前（与 sing-box 同口径，
+            // 防被国内直连规则吞掉测成直连、结果不可比）。
+            rules = ["speedtest.net", "ookla.com", "ooklaserver.net",
+                     "speedtestcustom.com", "ooklaapi.com"]
+                .map { "DOMAIN-SUFFIX,\($0),扶摇节点" }
+            rules += cnFallback.map {
                 $0.hasPrefix(".")
                     ? "DOMAIN-SUFFIX,\($0.dropFirst()),DIRECT"
                     : "DOMAIN-SUFFIX,\($0),DIRECT"
@@ -81,11 +86,17 @@ enum MihomoConfig {
             - 119.29.29.29
           proxy-server-nameserver:
             - 223.5.5.5
+            - 119.29.29.29
           direct-nameserver:
             - 223.5.5.5
+            - 119.29.29.29
+          # v1.4.9 打开慢修复：原 nameserver 是 DoH 经代理，冷启动要先
+          # 经节点建 TLS 再查，Speedtest 开屏批量查域名全排队等 DoH
+          # 握手（真机打开测速界面明显慢于 sing-box/小火箭）。改 UDP
+          # DNS 经代理：无握手、单包往返，解析仍在境外不污染。
           nameserver:
-            - https://1.1.1.1/dns-query#扶摇节点
-            - https://dns.google/dns-query#扶摇节点
+            - 1.1.1.1#扶摇节点
+            - 8.8.8.8#扶摇节点
         tun:
           enable: true
           stack: gvisor

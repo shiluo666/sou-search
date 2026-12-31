@@ -64,9 +64,16 @@ enum SingBoxConfig {
                 ["type": "local", "tag": "geoip-cn", "format": "binary",
                  "path": "__FY_GEOIP_CN__"],
             ]
+            // v1.4.9：测速域名强制走代理且排在国内直连规则之前。
+            // 真机实锤（2026-12-31）：sing-box rule 模式 Speedtest 选了桃园
+            // Chief Telecom、ISP 显示 China Mobile，即测速配置请求被
+            // geosite-cn/geoip-cn 判直连，测的是直连不是节点，不可比。
+            let speedtestDomains = ["speedtest.net", "ookla.com", "ooklaserver.net",
+                                    "speedtestcustom.com", "ooklaapi.com"]
             route["rules"] = [
                 ["action": "sniff", "sniffer": ["tls", "http"]],
                 ["protocol": "dns", "action": "hijack-dns"],
+                ["domain_suffix": speedtestDomains, "action": "route", "outbound": "proxy"],
                 ["ip_is_private": true, "action": "route", "outbound": "direct"],
                 ["domain_suffix": cnFallback, "action": "route", "outbound": "direct"],
                 ["rule_set": ["geosite-cn"], "action": "route", "outbound": "direct"],
@@ -74,6 +81,7 @@ enum SingBoxConfig {
             ]
             route["final"] = "proxy"
             dns["rules"] = [
+                ["domain_suffix": speedtestDomains, "action": "route", "server": "dns-remote"],
                 ["domain_suffix": cnFallback, "action": "route", "server": "dns-bootstrap"],
                 ["rule_set": ["geosite-cn"], "action": "route", "server": "dns-bootstrap"],
             ]

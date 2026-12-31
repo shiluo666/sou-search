@@ -1073,7 +1073,7 @@ final class VPNManager: ObservableObject {
         }
         // 状态常走 connecting→disconnecting→disconnected，只认 old==connecting
         // 会漏掉断开错误（v1.4.6 mihomo 失败日志只有「扩展无响应」就是这个坑）。
-        if pendingStart && status == .disconnected {
+        if pendingStart && status == .disconnected && (old == .connecting || old == .reasserting) { // v1.4.11: 初始disconnected不误判失败
             pendingStart = false
             // 试运行/自动模式下非 sing-box 连接失败：立即切回 sing-box，
             // 不等试运行满60秒、不受冷却限制（v1.4.2 卡死根因之一）。
@@ -1158,6 +1158,7 @@ final class VPNManager: ObservableObject {
     /// 已连接时切换节点/模式：先断开再按新配置连
     func reconnect(node: NodeItem?, mode: String) {
         guard isOn else { return }
+        pendingStart = false
         manager?.connection.stopVPNTunnel()
         LogStore.shared.add("切换配置，正在重连…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
@@ -1166,6 +1167,14 @@ final class VPNManager: ObservableObject {
     }
 
     func start(node: NodeItem?, mode: String) {
+        // v1.4.11 防重复start：信标实锤每次连接两次start（第二次覆盖配置重启隧道，
+        // 自动模式测速慢）。连接中/已连接同节点同内核的重复start直接忽略；
+        // 切核/换节点走switchCore/reconnect先停隧道，status已变不受影响。
+        if pendingStart || status == .connecting || status == .reasserting {
+            LogStore.shared.add("忽略重复连接请求（正在连接中）")
+            return
+        }
+        badCount = 0; firstBadAt = nil; lastTrafficSample = nil
         lastNode = node; lastMode = mode
         // 切核预热：双核配置提前生成缓存，切换时零生成等待
         if let node {
@@ -1240,6 +1249,8 @@ final class VPNManager: ObservableObject {
                                         URLQueryItem(name: "stage", value: "start"),
                                         URLQueryItem(name: "b", value: Bundle.main.bundleIdentifier ?? "?"),
                                         URLQueryItem(name: "core", value: plan.core.rawValue),
+                                        URLQueryItem(name: "auto", value: self.autoCoreEnabled ? "1" : "0"),
+                                        URLQueryItem(name: "mode", value: mode),
                                         URLQueryItem(name: "v", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7")]
                     if let url = comps.url {
                         var req = URLRequest(url: url, timeoutInterval: 5)
@@ -1347,7 +1358,7 @@ final class VPNManager: ObservableObject {
     }
     private func startCoreMonitor() {
         guard monitorTimer == nil else { return }
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in // v1.4.10 探测降频120s
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in // v1.4.11 探测300s，自动=手动不抢带宽
             self?.probeCore()
         }
     }
@@ -1384,6 +1395,12 @@ final class VPNManager: ObservableObject {
     }
     private func probeCore() {
         guard autoCoreEnabled, status == .connected, !probing else { return }
+        // v1.4.11: 连接后5分钟内不探测（用户连上就测速，探测经隧道抢带宽）；
+        // 无新鲜流量样本时只采样不探测（旧逻辑样本缺失返回0速率照样发探测）。
+        if let since = connectedSince, Date().timeIntervalSince(since) < 300 {
+            _ = recentTrafficRate(); return
+        }
+        if lastTrafficSample == nil { _ = recentTrafficRate(); return }
         // v1.4.5 测速优化（同 Windows 修法）：高流量（测速/下载把带宽占满）
         // 时探测必然被挤超时，不能据此判差切核——流量本身就证明隧道在工作。
         // 速率 >256KB/s（约2Mbps）跳过本轮判定并清零连续差计数。
@@ -1482,6 +1499,7 @@ final class VPNManager: ObservableObject {
         // iOS 双扩展单活：系统层面必须停旧隧道再起新隧道，无法同隧道热切换；
         // 预热配置+缩短间隔把断流压到系统停起的最小窗口（真机实测为准）。
         switchStartedAt = Date()
+        pendingStart = false // v1.4.11: 切核是显式重连，不被防重复start挡
         manager?.connection.stopVPNTunnel()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.start(node: node, mode: self?.lastMode ?? "rule")

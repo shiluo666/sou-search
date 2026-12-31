@@ -104,13 +104,11 @@ enum MihomoConfig {
           direct-nameserver:
             - 223.5.5.5
             - 119.29.29.29
-          # v1.4.9 打开慢修复：原 nameserver 是 DoH 经代理，冷启动要先
-          # 经节点建 TLS 再查，Speedtest 开屏批量查域名全排队等 DoH
-          # 握手（真机打开测速界面明显慢于 sing-box/小火箭）。改 UDP
-          # DNS 经代理：无握手、单包往返，解析仍在境外不污染。
+          # v1.4.13 回滚 UDP DNS 经代理：VLESS Reality 走不了 UDP，
+          # 境外解析全死假连通。改回 DoH 经代理（TCP/TLS 可靠）。
           nameserver:
-            - 1.1.1.1#扶摇节点
-            - 8.8.8.8#扶摇节点
+            - https://1.1.1.1/dns-query#扶摇节点
+            - https://8.8.8.8/dns-query#扶摇节点
         tun:
           enable: true
           # v1.4.9 上传/启动优化：gvisor 纯用户态 TCP 上传跑不满

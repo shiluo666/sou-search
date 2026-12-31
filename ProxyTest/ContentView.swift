@@ -525,7 +525,7 @@ final class Store: ObservableObject {
            let list = try? JSONDecoder().decode([NodeItem].self, from: data) {
             nodes = list
         }
-        selectedID = d.string(forKey: "selectedID") ?? (nodes.first?.id ?? "")
+        selectedID = d.string(forKey: "selectedID") ?? (defaultNode?.id ?? "")
         subscriptions = d.stringArray(forKey: "subscriptions") ?? []
         mode = d.string(forKey: "mode") ?? "rule"
         manualMode = d.bool(forKey: "manualMode")
@@ -538,6 +538,11 @@ final class Store: ObservableObject {
     }
 
     var selected: NodeItem? { nodes.first { $0.id == selectedID } }
+    /// v1.4.13 默认节点不选 Hy2：Hy2 走 UDP 晚高峰易被过滤假连通，
+    /// 默认优先 VLESS/Trojan/SS（TCP），全是 Hy2 才退回第一个。
+    var defaultNode: NodeItem? {
+        nodes.first { !$0.raw.lowercased().hasPrefix("hysteria2://") && !$0.raw.lowercased().hasPrefix("hy2://") } ?? nodes.first
+    }
     var fuyaoCount: Int { nodes.filter { $0.isFuyao }.count }
 
     var displayNodes: [NodeItem] {
@@ -562,7 +567,7 @@ final class Store: ObservableObject {
         latencies.removeValue(forKey: n.id)
         timedOutIDs.remove(n.id)
         if selectedID == n.id {
-            selectedID = nodes.first?.id ?? ""
+            selectedID = defaultNode?.id ?? ""
             d.set(selectedID, forKey: "selectedID")
         }
         saveNodes()
@@ -596,7 +601,7 @@ final class Store: ObservableObject {
     func clearManualNodes() {
         nodes.removeAll { !$0.isFuyao }
         if selected == nil {
-            selectedID = nodes.first?.id ?? ""
+            selectedID = defaultNode?.id ?? ""
             d.set(selectedID, forKey: "selectedID")
         }
         saveNodes()
@@ -678,7 +683,7 @@ final class Store: ObservableObject {
         if let raw = oldSelectedRaw, !raw.isEmpty,
            let again = nodes.first(where: { $0.raw == raw }) {
             select(again)
-        } else if selected == nil, let first = nodes.first {
+        } else if selected == nil, let first = defaultNode {
             select(first)
         }
         saveNodes()
@@ -692,7 +697,7 @@ final class Store: ObservableObject {
         setManualMode(false)
         nodes.removeAll { $0.isFuyao }
         if selected == nil {
-            selectedID = nodes.first?.id ?? ""
+            selectedID = defaultNode?.id ?? ""
             d.set(selectedID, forKey: "selectedID")
         }
         saveNodes()

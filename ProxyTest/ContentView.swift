@@ -1010,6 +1010,7 @@ final class VPNManager: ObservableObject {
     private var cooldownUntil: Date = .distantPast
     private var trialCore: CoreKind?
     private var trialSince: Date?
+    private var returnToMainAt: Date? // v1.4.9：mihomo 顶上后回 sing-box 主力复测时间
     private var probing = false
     private var lastTrafficSample: (bytes: UInt64, at: Date)?
     private var lastHighTrafficLogAt: Date = .distantPast
@@ -1386,12 +1387,22 @@ final class VPNManager: ObservableObject {
         // 时探测必然被挤超时，不能据此判差切核——流量本身就证明隧道在工作。
         // 速率 >256KB/s（约2Mbps）跳过本轮判定并清零连续差计数。
         let rate = recentTrafficRate()
-        if rate > 256 * 1024 {
+        if rate > 64 * 1024 { // v1.4.9：有真实流量即证明隧道通，阈值降到64KB/s防测速间隙误判切核
             badCount = 0; firstBadAt = nil
             if Date().timeIntervalSince(lastHighTrafficLogAt) > 300 {
                 lastHighTrafficLogAt = Date()
                 LogStore.shared.add("内核监测：高流量中（约\(Int(rate / 1024))KB/s），跳过判定不切核")
             }
+            return
+        }
+        // v1.4.9：mihomo 只是兼容顶上，满10分钟回 sing-box 主力复测，
+        // 不因 mihomo 能连就长期停在慢核（真机自动模式 Ping417 实锤）。
+        if let back = returnToMainAt, Date() >= back, CoreSelector.current == .mihomo {
+            returnToMainAt = nil; badCount = 0; firstBadAt = nil
+            cooldownUntil = Date().addingTimeInterval(600)
+            LogStore.shared.add("自动切换：mihomo 顶上满10分钟，回 sing-box 主力复测")
+            message = "自动切回 sing-box 主力内核…"
+            switchCore(to: .singBox)
             return
         }
         probing = true
@@ -1417,7 +1428,12 @@ final class VPNManager: ObservableObject {
                         self.badCount = 0; self.firstBadAt = nil
                         if let trial = self.trialCore, let since = self.trialSince,
                            Date().timeIntervalSince(since) >= 60 {
-                            LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
+                            if trial == .mihomo {
+                                self.returnToMainAt = Date().addingTimeInterval(600)
+                                LogStore.shared.add("自动切换：mihomo 试运行通（\(ms)ms），先顶上，10分钟后回 sing-box 主力复测")
+                            } else {
+                                LogStore.shared.add("自动切换：\(trial.displayName) 试运行良好（\(ms)ms），保留")
+                            }
                             self.trialCore = nil; self.trialSince = nil
                         }
                     } else {
@@ -1429,6 +1445,9 @@ final class VPNManager: ObservableObject {
     }
     private func noteCoreBad(reason: String) {
         guard autoCoreEnabled, lastNode != nil else { return }
+        // v1.4.9：冷却期内不计数，防冷却一结束就立刻切（抖动误切）。
+        // 延迟高永不判差，只有双端点全失败（真断连）才进这里。
+        if trialCore == nil, Date() < cooldownUntil { badCount = 0; firstBadAt = nil; return }
         // 试运行内核判定差：立即切回，不等满60秒
         if let trial = trialCore {
             let back: CoreKind = trial == .mihomo ? .singBox : .mihomo

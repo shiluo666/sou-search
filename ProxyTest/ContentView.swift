@@ -1012,6 +1012,7 @@ final class VPNManager: ObservableObject {
     private var trialSince: Date?
     private var returnToMainAt: Date? // v1.4.9：mihomo 顶上后回 sing-box 主力复测时间
     private var probing = false
+    private var probeFlip = false
     private var lastTrafficSample: (bytes: UInt64, at: Date)?
     private var lastHighTrafficLogAt: Date = .distantPast
     private var prewarmedConfigs: [String: String] = [:]
@@ -1346,7 +1347,7 @@ final class VPNManager: ObservableObject {
     }
     private func startCoreMonitor() {
         guard monitorTimer == nil else { return }
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) // v1.4.10: 30s双端点探测挤占测速Ping/带宽，自动模式独有延迟，降到120s { [weak self] _ in
             self?.probeCore()
         }
     }
@@ -1387,7 +1388,7 @@ final class VPNManager: ObservableObject {
         // 时探测必然被挤超时，不能据此判差切核——流量本身就证明隧道在工作。
         // 速率 >256KB/s（约2Mbps）跳过本轮判定并清零连续差计数。
         let rate = recentTrafficRate()
-        if rate > 64 * 1024 { // v1.4.9：有真实流量即证明隧道通，阈值降到64KB/s防测速间隙误判切核
+        if rate > 8 * 1024 { // v1.4.10: 有流量即跳过探测不抢带宽（测速Ping阶段流量小，原64KB阈值挡不住探测挤占）
             badCount = 0; firstBadAt = nil
             if Date().timeIntervalSince(lastHighTrafficLogAt) > 300 {
                 lastHighTrafficLogAt = Date()
@@ -1408,8 +1409,9 @@ final class VPNManager: ObservableObject {
         probing = true
         // 双端点探测：任一通就算通；延迟高只记录、永不判差。
         // v1.4.2 单端点 gstatic + >1500ms 判差，4G 下误判切核。
-        let urls = ["https://www.gstatic.com/generate_204",
-                    "https://cp.cloudflare.com/generate_204"]
+        // v1.4.10: 单端点轮换（原双端点并发经隧道抢带宽）；失败才补测另一端点确认真断连
+        let urls = [probeFlip ? "https://cp.cloudflare.com/generate_204" : "https://www.gstatic.com/generate_204"]
+        probeFlip.toggle()
         let begin = Date()
         var remaining = urls.count
         var anyOK = false
@@ -1459,10 +1461,10 @@ final class VPNManager: ObservableObject {
         }
         if firstBadAt == nil { firstBadAt = Date() }
         badCount += 1
-        LogStore.shared.add("内核监测判定差 \(badCount)/3：\(reason)（当前 \(CoreSelector.current.displayName)）")
+        LogStore.shared.add("内核监测判定差 \(badCount)/2：\(reason)（当前 \(CoreSelector.current.displayName)）")
         // 三次双端点全失败、跨度≥90秒才切，防单次网络抖动误判
-        guard badCount >= 3, let first = firstBadAt,
-              Date().timeIntervalSince(first) >= 90,
+        guard badCount >= 2, let first = firstBadAt,
+              Date().timeIntervalSince(first) >= 120,
               Date() >= cooldownUntil else { return }
         let cur = CoreSelector.current
         let next: CoreKind = cur == .singBox ? .mihomo : .singBox

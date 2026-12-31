@@ -3,7 +3,7 @@ import Network
 import NetworkExtension
 import UIKit
 
-// 扶摇 Pro v1.4.6 build39（iOS）：同步 Windows Hy2 带宽/PoW 登录/解锁测试；登录扶摇账号自动下发节点、一键连接、节点测速排序、
+// 扶摇 Pro v1.4.6 build39（iOS）：同步 Windows Hy2 带宽/PoW 登录/解锁测试（Actions 故障恢复后重触发）；登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
 // 视觉：液态玻璃版（v1.3.6 测速保真修复（物理网卡直连）；v1.3.5 流畅优先：真 Liquid Glass 只留连接球/底部导航/toast，
 // 其余按钮卡片静态玻璃渐变无实时模糊；UI 整体缩小一档）——深墨绿光晕底、玻璃圆球连接钮、浮动胶囊导航。

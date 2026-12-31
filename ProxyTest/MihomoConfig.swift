@@ -99,7 +99,11 @@ enum MihomoConfig {
             - 8.8.8.8#扶摇节点
         tun:
           enable: true
-          stack: gvisor
+          # v1.4.9 上传/启动优化：gvisor 纯用户态 TCP 上传跑不满
+          # （真机 mihomo 上传 14.2 vs sing-box mixed 76.4 Mbps，
+          # 同节点东京）。mixed = TCP 系统栈 + UDP gvisor，与
+          # sing-box mixed 同口径，上传与建连延迟对齐 sing-box。
+          stack: mixed
           file-descriptor: __FY_TUN_FD__
           dns-hijack:
             - any:53
@@ -151,6 +155,7 @@ enum MihomoConfig {
             "    port: \(c.port ?? 443)",
             "    password: \(esc(c.password ?? c.user ?? ""))",
             "    udp: true",
+            "    fast-open: true",
         ]
         // 同 Windows v1.5.9：订阅缺 up/down 时默认 100/100 走 Brutal，
         // 不填降级 BBR 跑不满；订阅有真实值优先。
@@ -184,6 +189,7 @@ enum MihomoConfig {
             "    port: \(c.port ?? 443)",
             "    uuid: \(esc(uuid))",
             "    udp: true",
+            "    fast-open: true",
         ]
         let security = (query["security"] ?? "").lowercased()
         if security == "reality" || security == "tls" {
@@ -228,6 +234,7 @@ enum MihomoConfig {
             "    port: \(c.port ?? 443)",
             "    password: \(esc(c.password ?? c.user ?? ""))",
             "    udp: true",
+            "    fast-open: true",
         ]
         if let sni = query["sni"], !sni.isEmpty { lines.append("    sni: \(esc(sni))") }
         if query["allowinsecure"] == "1" { lines.append("    skip-cert-verify: true") }
@@ -249,6 +256,7 @@ enum MihomoConfig {
             "    cipher: \(esc(method))",
             "    password: \(esc(password))",
             "    udp: true",
+            "    fast-open: true",
         ].joined(separator: "\n")
     }
 }

@@ -533,17 +533,17 @@ enum UnlockTester {
         }
     }
 
-    private static func fetch(_ urlStr: String, headers: [String: String] = [:]) async throws -> Resp {
+    private static func fetch(_ urlStr: String, headers: [String: String] = [:], timeout: Double = 10) async throws -> Resp {
         guard let url = URL(string: urlStr) else { throw FuyaoError.message("地址无效") }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 10
+        req.timeoutInterval = timeout
         req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                      forHTTPHeaderField: "User-Agent")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 15
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 5
         cfg.httpCookieStorage = nil
         let recorder = RedirectRecorder()
         let session = URLSession(configuration: cfg, delegate: recorder, delegateQueue: nil)
@@ -683,9 +683,14 @@ enum UnlockTester {
             return fail("TikTok 响应无法判定 (HTTP \(r.status))")
         case "youtube-premium":
             var lastDetail = "YouTube 请求失败"
-            for url in ["https://www.youtube.com/premium", "https://music.youtube.com/premium"] {
+            // 真机 JP 节点两入口均 TLS 失败：三轮交替重试+更长超时，
+            // 并发测完后 run() 还会单独重试一次；仍失败如实报失败不假支持。
+            for (attempt, url) in ["https://www.youtube.com/premium",
+                                   "https://music.youtube.com/premium",
+                                   "https://www.youtube.com/premium"].enumerated() {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 do {
-                    let r = try await fetch(url, headers: ["Accept-Language": "en-US", "Cookie": "CONSENT=YES+1"])
+                    let r = try await fetch(url, headers: ["Accept-Language": "en-US", "Cookie": "CONSENT=YES+1"], timeout: 15)
                     if contains("Premium is not available in your country|not available in your country", in: r.body) {
                         return no(loc)
                     }
@@ -721,6 +726,8 @@ enum UnlockTester {
             loc = parseTrace(r.body)
         }
         let list = onlyId == nil ? services : services.filter { $0.id == onlyId }
+        var collected: [String: UnlockResult] = [:]
+        let collectLock = NSLock()
         await withTaskGroup(of: Void.self) { group in
             var idx = 0
             func enqueue(_ g: inout TaskGroup<Void>) {
@@ -738,11 +745,18 @@ enum UnlockTester {
                     if result.status == "failed" && contains("HTTP 5\\d\\d", in: result.detail) {
                         if let retry = try? await testOne(id: svc.id, loc: loc) { result = retry }
                     }
+                    collectLock.lock(); collected[svc.id] = result; collectLock.unlock()
                     onResult(svc.id, result)
                 }
             }
             for _ in 0..<min(4, list.count) { enqueue(&group) }
             while await group.next() != nil { enqueue(&group) }
+        }
+        // YouTube 并发时 TLS 易被节点/服务端掐：全量测完后单独重试一次（无并发竞争）
+        if onlyId == nil, collected["youtube-premium"]?.status == "failed" {
+            if let retry = try? await testOne(id: "youtube-premium", loc: loc) {
+                onResult("youtube-premium", retry)
+            }
         }
         return loc
     }

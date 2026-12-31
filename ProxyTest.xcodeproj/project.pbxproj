@@ -343,7 +343,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "APP="$TARGET_BUILD_DIR/$WRAPPER_NAME"\ncp "$SRCROOT/MihomoTunnel/MihomoTunnel.entitlements" "$APP/PlugIns/MihomoTunnel.appex/MihomoTunnel.entitlements"\ncp "$SRCROOT/ProxyTunnel/ProxyTunnel.entitlements" "$APP/PlugIns/ProxyTunnel.appex/ProxyTunnel.entitlements"\ncodesign --force --sign - --timestamp=none --entitlements "$SRCROOT/ProxyTunnel/ProxyTunnel.entitlements" "$APP/PlugIns/ProxyTunnel.appex"\ncodesign --force --sign - --timestamp=none --entitlements "$SRCROOT/MihomoTunnel/MihomoTunnel.entitlements" "$APP/PlugIns/MihomoTunnel.appex"\ncodesign --verify --strict "$APP/PlugIns/MihomoTunnel.appex"\n";
+			shellScript = "APP=\"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\ncp \"$SRCROOT/MihomoTunnel/MihomoTunnel.entitlements\" \"$APP/PlugIns/MihomoTunnel.appex/MihomoTunnel.entitlements\"\ncp \"$SRCROOT/ProxyTunnel/ProxyTunnel.entitlements\" \"$APP/PlugIns/ProxyTunnel.appex/ProxyTunnel.entitlements\"\ncodesign --force --sign - --timestamp=none --entitlements \"$SRCROOT/ProxyTunnel/ProxyTunnel.entitlements\" \"$APP/PlugIns/ProxyTunnel.appex\"\ncodesign --force --sign - --timestamp=none --entitlements \"$SRCROOT/MihomoTunnel/MihomoTunnel.entitlements\" \"$APP/PlugIns/MihomoTunnel.appex\"\ncodesign --verify --strict \"$APP/PlugIns/MihomoTunnel.appex\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -383,7 +383,7 @@
 			repositoryURL = "https://github.com/singbox-libbox/libbox-apple";
 			requirement = {
 				kind = exactVersion;
-				version = 1.14.11;
+				version = 1.14.10;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

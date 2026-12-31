@@ -27,8 +27,8 @@ enum CoreKind: String, CaseIterable, Codable {
 
     var detail: String {
         switch self {
-        case .singBox: return "当前内核 · VLESS Reality / Hysteria2 全覆盖"
-        case .mihomo: return "Clash 生态内核 · 裁剪版，单活切换"
+        case .singBox: return "速度延迟主力 · 自动模式默认，日常刷视频/测速优先"
+        case .mihomo: return "Clash 生态兼容 · 规则/兼容场景，sing-box 异常时自动顶上"
         }
     }
 

@@ -3177,7 +3177,7 @@ struct CorePickerView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("自动切换（推荐）").font(.system(size: 14, weight: .semibold)).foregroundColor(FY.text)
-                            Text("默认 sing-box；双端点三次全失败（跨度≥90秒）才切 mihomo 试，失败立即切回 sing-box")
+                            Text("各发挥所长：sing-box 速度延迟主力默认运行；三次全失败才切 mihomo 兼容顶上，恢复后切回。手动锁定则不切")
                                 .font(.system(size: 11)).foregroundColor(FY.muted).multilineTextAlignment(.leading)
                         }
                         Spacer()

@@ -3,7 +3,7 @@ import Network
 import NetworkExtension
 import UIKit
 
-// 扶摇 Pro v1.4.6 build39（iOS）：同步 Windows Hy2 带宽/PoW 登录/解锁测试（Actions 故障恢复后重触发）；登录扶摇账号自动下发节点、一键连接、节点测速排序、
+// 扶摇 Pro v1.4.7 build40（iOS）：修 mihomo 拿不到 TUN fd（扫 utun fd）+ 断开错误进日志 + 背景降负；登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
 // 视觉：液态玻璃版（v1.3.6 测速保真修复（物理网卡直连）；v1.3.5 流畅优先：真 Liquid Glass 只留连接球/底部导航/toast，
 // 其余按钮卡片静态玻璃渐变无实时模糊；UI 整体缩小一档）——深墨绿光晕底、玻璃圆球连接钮、浮动胶囊导航。
@@ -285,7 +285,7 @@ struct FYBackground: View {
                 if reduceMotion || scenePhase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled {
                     Canvas(opaque: true) { g, size in draw(g, size, 0) }
                 } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                    TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { ctx in
                         Canvas(opaque: true) { g, size in
                             draw(g, size, ctx.date.timeIntervalSince(start))
                         }
@@ -330,7 +330,7 @@ struct FYBackground: View {
         // 右上弧形细光带（第三轮预览）：贝塞尔控制点随时间变形流动，细线+柔光
         arcBand(g, size, t)
         // 近景粒子：少量细腻，速度/明暗各不一致
-        for i in 0..<26 {
+        for i in 0..<16 {
             let seed = Double(i + 1)
             let bx = frac(sin(seed * 12.9898) * 43758.5453)
             let by = frac(sin(seed * 78.233) * 12543.123)
@@ -340,8 +340,6 @@ struct FYBackground: View {
             let tw = 0.5 + 0.5 * sin(t * (0.3 + bx * 0.8) + seed * 3.1)
             let r = 0.6 + bx * 1.0
             let c = Color(red: 0.55, green: 1.0, blue: 0.88)
-            g.fill(Path(ellipseIn: CGRect(x: x - r * 3, y: y - r * 3, width: r * 6, height: r * 6)),
-                   with: .color(c.opacity(0.04 + tw * 0.07)))
             g.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
                    with: .color(c.opacity(0.20 + tw * 0.45)))
         }
@@ -378,8 +376,8 @@ struct FYBackground: View {
                         baseY: CGFloat, amp: CGFloat, speed: Double, phase: Double,
                         alpha: Double, color: Color) {
         let w = size.width, h = size.height
-        for i in 0..<9 {
-            let u = Double(i) / 8
+        for i in 0..<6 {
+            let u = Double(i) / 5
             let cx = w * CGFloat(-0.10 + 1.20 * u) + CGFloat(sin(t * speed * 2 + phase + u * 3)) * 22
             let cy = h * (baseY + amp * CGFloat(sin(u * 4.2 + t * speed * 2.4 + phase)))
                 + CGFloat(cos(t * 0.14 + u * 5 + phase)) * 16
@@ -970,7 +968,9 @@ final class VPNManager: ObservableObject {
             connectedSince = nil
             UserDefaults.standard.removeObject(forKey: connectedSinceKey)
         }
-        if (old == .connecting || old == .reasserting) && status == .disconnected {
+        // 状态常走 connecting→disconnecting→disconnected，只认 old==connecting
+        // 会漏掉断开错误（v1.4.6 mihomo 失败日志只有「扩展无响应」就是这个坑）。
+        if pendingStart && status == .disconnected {
             pendingStart = false
             // 试运行/自动模式下非 sing-box 连接失败：立即切回 sing-box，
             // 不等试运行满60秒、不受冷却限制（v1.4.2 卡死根因之一）。
@@ -1195,11 +1195,14 @@ final class VPNManager: ObservableObject {
     func pollTunnelStage() {
         pollCount = 0
         lastPollText = ""
-        pollOnce()
+        // 扩展进程拉起需要时间，立即问必回「无响应」误导排查，延后首问。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.pollOnce()
+        }
     }
     private func pollOnce() {
         let live = manager?.connection.status ?? .invalid
-        guard pollCount < 20, live == .connecting || live == .reasserting || pollCount == 0 else { return }
+        guard pollCount < 20, live == .connecting || live == .reasserting || live == .connected else { return }
         pollCount += 1
         fetchTunnelMessage { [weak self] text in
             guard let self else { return }

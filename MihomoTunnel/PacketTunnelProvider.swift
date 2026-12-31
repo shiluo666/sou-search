@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Libmihomo
 import NetworkExtension
@@ -95,19 +96,64 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         sem.wait()
         if let settingsError { throw settingsError }
         MihomoStage.write("tunnel-settings-applied")
+        MihomoBeacon.send("settings-applied")
 
-        guard let fd = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, fd >= 0 else {
+        let rawFd = tunnelFileDescriptor()
+        guard rawFd >= 0 else {
             throw NSError(domain: "FuyaoMihomo", code: 11,
-                userInfo: [NSLocalizedDescriptionKey: "拿不到 TUN 文件描述符"])
+                userInfo: [NSLocalizedDescriptionKey: "拿不到 TUN 文件描述符（KVC 与 utun fd 扫描均失败）"])
         }
+        // dup 一份给内核：内核 stop/改非阻塞不影响系统 packetFlow 的原 fd。
+        let dupFd = dup(rawFd)
+        let fd = dupFd >= 0 ? dupFd : rawFd
+        MihomoStage.write("tun-fd-found raw=\(rawFd) use=\(fd)")
+        MihomoBeacon.send("fd-found")
         let home = NSHomeDirectory() + "/tmp/mihomo"
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         let yaml = config.replacingOccurrences(of: "__FY_TUN_FD__", with: "\(fd)")
+        MihomoStage.write("core-starting")
+        MihomoBeacon.send("core-starting")
         var err: NSError?
         guard LibmihomoStart(yaml, home, &err) else {
             throw err ?? NSError(domain: "FuyaoMihomo", code: 3,
                 userInfo: [NSLocalizedDescriptionKey: "mihomo 内核启动失败"])
         }
+    }
+
+    /// 拿 utun fd：packetFlow KVC 在真机（iOS 27）返回空，v1.4.6 两次
+    /// 连接都死在这里（信标 failed=拿不到 TUN 文件描述符，扩展本身能启动）。
+    /// sing-box 侧靠 LibboxGetTunnelFileDescriptor 扫 fd 才连得上，这里同原理：
+    /// 先试 KVC（NSNumber 容错），再按 com.apple.net.utun_control 的 ctl_id
+    /// 扫进程 fd 表 getpeername 匹配。
+    private func tunnelFileDescriptor() -> Int32 {
+        if let n = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? NSNumber,
+           n.int32Value >= 0 {
+            return n.int32Value
+        }
+        var ctl = ctl_info()
+        let name = Array("com.apple.net.utun_control".utf8)
+        withUnsafeMutableBytes(of: &ctl.ctl_name) { buf in
+            for i in 0..<min(name.count, buf.count - 1) { buf[i] = name[i] }
+            buf[min(name.count, buf.count - 1)] = 0
+        }
+        let ctlSock = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
+        guard ctlSock >= 0 else { return -1 }
+        defer { close(ctlSock) }
+        // CTLIOCGINFO = _IOWR('N', 3, struct ctl_info)，Swift 不导入该宏，写死值。
+        guard ioctl(ctlSock, UInt(0xC064_4E03), &ctl) == 0 else { return -1 }
+        for fd in Int32(0)..<1024 {
+            var addr = sockaddr_ctl()
+            var len = socklen_t(MemoryLayout<sockaddr_ctl>.size)
+            let ok = withUnsafeMutablePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getpeername(fd, $0, &len)
+                }
+            }
+            if ok == 0, addr.sc_family == UInt8(AF_SYSTEM), addr.sc_id == ctl.ctl_id {
+                return fd
+            }
+        }
+        return -1
     }
 
     override func stopTunnel(with reason: NEProviderStopReason,

@@ -1347,7 +1347,7 @@ final class VPNManager: ObservableObject {
     }
     private func startCoreMonitor() {
         guard monitorTimer == nil else { return }
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) // v1.4.10: 30s双端点探测挤占测速Ping/带宽，自动模式独有延迟，降到120s { [weak self] _ in
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in // v1.4.10 探测降频120s
             self?.probeCore()
         }
     }

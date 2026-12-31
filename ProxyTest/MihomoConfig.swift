@@ -25,7 +25,8 @@ enum MihomoConfig {
             "douban.com", "csdn.net", "gitee.com", "mi.com", "huawei.com",
             "apple.com.cn", "icloud.com.cn", "microsoft.com.cn",
             "icbc.com.cn", "ccb.com", "abchina.com", "bankcomm.com",
-            "cmbchina.com", "pingan.com", "unionpay.com", "tenpay.com"]
+            "cmbchina.com", "pingan.com", "unionpay.com", "tenpay.com",
+            "zuche.com", "ucarinc.com", "10101111.com", "1hai.cn", "aliyuncs.com", "myqcloud.com", "tencentcs.com", "pddpic.com", "jdcdn.com", "kuaishouzt.com", "autohome.com.cn", "bitauto.com", "dongchedi.com", "ly.com", "elong.com", "tuniu.com", "mafengwo.cn", "huya.com", "douyu.com", "acfun.cn", "oppo.com", "vivo.com.cn", "xiaomi.com", "gov.cn", "edu.cn", "didichuxing.com", "kwai.com", "bcebos.com", "gtimg.cn", "music.163.com", "y.qq.com", "map.baidu.com"] // v1.4.12 神州租车zuche.com等国内App直连白名单（原不在名单被误走代理）
 
     static func makeConfig(rawLink: String, mode: String) -> String? {
         guard let proxy = proxyYAML(from: rawLink) else { return nil }
@@ -80,6 +81,19 @@ enum MihomoConfig {
           fake-ip-filter:
             - '*.lan'
             - '*.local'
+            - '*.zuche.com'
+            - '*.ucarinc.com'
+            - '*.10101111.com'
+            - '*.qq.com'
+            - '*.wechat.com'
+            - '*.douyin.com'
+            - '*.taobao.com'
+            - '*.jd.com'
+            - '*.bilibili.com'
+            - '*.xiaohongshu.com'
+            - '*.meituan.com'
+            - '*.alipay.com'
+            - '*.cn'
           respect-rules: true
           default-nameserver:
             - 223.5.5.5

@@ -34,11 +34,13 @@ enum SingBoxConfig {
             "douban.com", "csdn.net", "gitee.com", "mi.com", "huawei.com",
             "apple.com.cn", "icloud.com.cn", "microsoft.com.cn",
             "icbc.com.cn", "ccb.com", "abchina.com", "bankcomm.com",
-            "cmbchina.com", "pingan.com", "unionpay.com", "tenpay.com"]
+            "cmbchina.com", "pingan.com", "unionpay.com", "tenpay.com",
+            "zuche.com", "ucarinc.com", "10101111.com", "1hai.cn", "aliyuncs.com", "myqcloud.com", "tencentcs.com", "pddpic.com", "jdcdn.com", "kuaishouzt.com", "autohome.com.cn", "bitauto.com", "dongchedi.com", "ly.com", "elong.com", "tuniu.com", "mafengwo.cn", "huya.com", "douyu.com", "acfun.cn", "oppo.com", "vivo.com.cn", "xiaomi.com", "gov.cn", "edu.cn", "didichuxing.com", "kwai.com", "bcebos.com", "gtimg.cn", "music.163.com", "y.qq.com", "map.baidu.com"] // v1.4.12 神州租车zuche.com等国内App直连白名单（原不在名单被误走代理）
         var dns: [String: Any] = [
             "servers": [
-                ["type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"],
+                ["type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"], // v1.4.12 DoH经代理冷握手排队改UDP同mihomo
                 ["type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5"],
+                ["type": "udp", "tag": "dns-bootstrap2", "server": "119.29.29.29"],
             ],
             "final": "dns-remote",
             "strategy": "prefer_ipv4",

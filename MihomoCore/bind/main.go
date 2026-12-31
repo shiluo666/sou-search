@@ -24,8 +24,8 @@ func Start(yamlConfig string, homeDir string) error {
 	if running {
 		return errors.New("already running")
 	}
-	debug.SetMemoryLimit(32 << 20)
-	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(24 << 20)
+	debug.SetGCPercent(20)
 	if homeDir != "" {
 		constant.SetHomeDir(homeDir)
 	}

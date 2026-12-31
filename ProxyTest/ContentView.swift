@@ -880,10 +880,76 @@ final class Store: ObservableObject {
             || h.hasPrefix("172.30.") || h.hasPrefix("172.31.")
     }
 
-    private static func tcpOnce(host: String, port: Int, timeout: Double) async -> Int? {
+    /// 物理网卡直连 DNS 解析（v1.4.8）：连接着隧道时系统 DNS 走隧道
+    /// 198.18.0.2，隧道一假连通域名全解析失败、测速全超时（两内核同病）。
+    /// 测速前先绑物理网卡向 223.5.5.5 查 A 记录，拿到 IP 再测 TCP。
+    private static var dnsCache: [String: (ip: String, at: Date)] = [:]
+    private static let dnsLock = NSLock()
+    static func resolvePhysical(_ host: String) async -> String? {
+        if host.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil { return host }
+        dnsLock.lock()
+        if let c = dnsCache[host], Date().timeIntervalSince(c.at) < 300 {
+            dnsLock.unlock(); return c.ip
+        }
+        dnsLock.unlock()
+        var q = Data([0x46, 0x59, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        for label in host.split(separator: ".") {
+            q.append(UInt8(label.count)); q.append(Data(label.utf8))
+        }
+        q.append(contentsOf: [0x00, 0x00, 0x01, 0x00, 0x01])
+        let ip: String? = await withCheckedContinuation { cont in
+            let params = NWParameters.udp
+            if let iface = Store.physicalInterfaceType() { params.requiredInterfaceType = iface }
+            let conn = NWConnection(host: "223.5.5.5", port: 53, using: params)
+            let lock = NSLock(); var done = false
+            func finish(_ v: String?) {
+                lock.lock(); if done { lock.unlock(); return }; done = true; lock.unlock()
+                conn.cancel(); cont.resume(returning: v)
+            }
+            conn.stateUpdateHandler = { state in
+                if case .ready = state {
+                    conn.send(content: q, completion: .contentProcessed { _ in })
+                    conn.receiveMessage { data, _, _, _ in
+                        guard let data, data.count > 12 else { finish(nil); return }
+                        let an = Int(data[6]) << 8 | Int(data[7])
+                        var off = 12
+                        while off < data.count, data[off] != 0 {
+                            if data[off] & 0xC0 == 0xC0 { off += 1; break }
+                            off += Int(data[off]) + 1
+                        }
+                        off += 5
+                        for _ in 0..<an {
+                            guard off + 10 <= data.count else { break }
+                            if data[off] & 0xC0 == 0xC0 { off += 2 }
+                            else { while off < data.count, data[off] != 0 { off += Int(data[off]) + 1 }; off += 1 }
+                            guard off + 10 <= data.count else { break }
+                            let type = Int(data[off]) << 8 | Int(data[off + 1])
+                            let rdlen = Int(data[off + 8]) << 8 | Int(data[off + 9])
+                            off += 10
+                            if type == 1, rdlen == 4, off + 4 <= data.count {
+                                finish("\(data[off]).\(data[off+1]).\(data[off+2]).\(data[off+3])")
+                                return
+                            }
+                            off += rdlen
+                        }
+                        finish(nil)
+                    }
+                } else if case .failed = state { finish(nil) }
+            }
+            conn.start(queue: .global(qos: .userInitiated))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) { finish(nil) }
+        }
+        if let ip {
+            dnsLock.lock(); dnsCache[host] = (ip, Date()); dnsLock.unlock()
+        }
+        return ip
+    }
+
+    private static func tcpOnce(host rawHost: String, port: Int, timeout: Double) async -> Int? {
         guard port > 0, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             return nil
         }
+        let host = await resolvePhysical(rawHost) ?? rawHost
         return await withCheckedContinuation { cont in
             let params = NWParameters.tcp
             // 强制走物理网卡直连测速，绕开已连接的 VPN 隧道（拿不到物理

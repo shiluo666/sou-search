@@ -60,15 +60,7 @@ enum MihomoConfig {
         keep-alive-interval: 15
         find-process-mode: 'off'
         sniffer:
-          enable: true
-          force-dns-mapping: true
-          parse-pure-ip: true
-          sniff:
-            TLS:
-              ports: [443, 8443]
-            HTTP:
-              ports: [80, 8080-8880]
-              override-destination: true
+          enable: false
         geodata-mode: false
         geo-auto-update: false
         profile:
@@ -79,7 +71,7 @@ enum MihomoConfig {
           listen: 127.0.0.1:1053
           ipv6: false
           enhanced-mode: fake-ip
-          fake-ip-range: 198.18.1.0/24
+          fake-ip-range: 198.18.0.1/16
           fake-ip-filter:
             - '*.lan'
             - '*.local'
@@ -101,7 +93,7 @@ enum MihomoConfig {
           dns-hijack:
             - any:53
           auto-route: false
-          auto-detect-interface: true
+          auto-detect-interface: false
           mtu: 1500
         proxies:
         \(proxy)

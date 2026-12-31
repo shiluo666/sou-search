@@ -117,7 +117,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let dupFd = dup(rawFd)
         let fd = dupFd >= 0 ? dupFd : rawFd
         MihomoStage.write("tun-fd-found raw=\(rawFd) use=\(fd)")
-        MihomoBeacon.send("fd-found")
+        MihomoBeacon.send("fd-found", error: "raw=\(rawFd) use=\(fd) if=\(Self.utunName(fd))")
         let home = NSHomeDirectory() + "/tmp/mihomo"
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         let yaml = config.replacingOccurrences(of: "__FY_TUN_FD__", with: "\(fd)")
@@ -167,6 +167,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         return -1
+    }
+
+    /// getsockopt(SYSPROTO_CONTROL, UTUN_OPT_IFNAME=2) 读 utun 接口名，
+    /// 信标带回验证扫到的 fd 真是系统隧道（不是别的 socket）。
+    static func utunName(_ fd: Int32) -> String {
+        var buf = [CChar](repeating: 0, count: 64)
+        var len = socklen_t(buf.count)
+        let r = getsockopt(fd, 2 /* SYSPROTO_CONTROL */, 2 /* UTUN_OPT_IFNAME */, &buf, &len)
+        return r == 0 ? String(cString: buf) : "?"
     }
 
     override func stopTunnel(with reason: NEProviderStopReason,

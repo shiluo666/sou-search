@@ -1330,7 +1330,7 @@ final class VPNManager: ObservableObject {
                 self.lastPollText = combined
                 LogStore.shared.add("隧道状态 \(combined)")
             }
-            if combined.contains("error=") && !combined.contains("无响应") {
+            if combined.contains("error=") {
                 self.message = "隧道错误：\(combined)"
                 return
             }
@@ -1340,16 +1340,31 @@ final class VPNManager: ObservableObject {
 
     /// 向隧道扩展要最近一次错误（扩展 handleAppMessage 返回 lastError）
     func fetchTunnelMessage(_ done: @escaping (String) -> Void) {
+        fetchTunnelMessage(retries: 1, done)
+    }
+    private func fetchTunnelMessage(retries: Int, _ done: @escaping (String) -> Void) {
         guard let session = manager?.connection as? NETunnelProviderSession else {
             done("还没有 VPN 配置，先连接一次")
             return
         }
         do {
-            try session.sendProviderMessage(Data("status".utf8)) { data in
+            try session.sendProviderMessage(Data("status".utf8)) { [weak self] data in
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 DispatchQueue.main.async {
-                    // nil/空回复 = 扩展进程没在跑或已退出，不是“没有错误”
-                    done(text.isEmpty ? "扩展无响应（进程未启动或已退出）" : "隧道最近错误：\(text)")
+                    guard let self else { return }
+                    if !text.isEmpty { done("隧道最近错误：\(text)"); return }
+                    // v1.4.13 空回复≠扩展退出：扩展 handleAppMessage 返回
+                    // lastError，空即无错误记录（真机实锤显示无响应实际可用）。
+                    // 先重试一次；仍空则以 VPN 状态/流量为准，不报进程退出。
+                    if retries > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                            self.fetchTunnelMessage(retries: retries - 1, done)
+                        }
+                    } else if self.status == .connected || self.recentTrafficRate() > 0 {
+                        done("隧道运行中，无错误记录")
+                    } else {
+                        done("隧道暂无错误记录（状态检查无回复，以实际流量为准）")
+                    }
                 }
             }
         } catch {

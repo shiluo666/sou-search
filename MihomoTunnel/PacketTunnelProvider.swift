@@ -130,26 +130,29 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
            n.int32Value >= 0 {
             return n.int32Value
         }
-        var ctl = ctl_info()
+        // ctl_info/sockaddr_ctl 未被 Swift Darwin 模块导出，用原始字节布局：
+        // ctl_info = u32 ctl_id + char ctl_name[96]；sockaddr_ctl = u8 len,
+        // u8 family, u16 sysaddr, u32 sc_id, u32 sc_unit, u32 reserved[5]。
+        var ctl = [UInt8](repeating: 0, count: 100)
         let name = Array("com.apple.net.utun_control".utf8)
-        withUnsafeMutableBytes(of: &ctl.ctl_name) { buf in
-            for i in 0..<min(name.count, buf.count - 1) { buf[i] = name[i] }
-            buf[min(name.count, buf.count - 1)] = 0
-        }
-        let ctlSock = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
+        for i in 0..<name.count { ctl[4 + i] = name[i] }
+        let ctlSock = socket(32, SOCK_DGRAM, 2) // PF_SYSTEM, SYSPROTO_CONTROL
         guard ctlSock >= 0 else { return -1 }
         defer { close(ctlSock) }
-        // CTLIOCGINFO = _IOWR('N', 3, struct ctl_info)，Swift 不导入该宏，写死值。
-        guard ioctl(ctlSock, UInt(0xC064_4E03), &ctl) == 0 else { return -1 }
+        // CTLIOCGINFO = _IOWR('N', 3, struct ctl_info)
+        let ioctlOk = ctl.withUnsafeMutableBytes { buf -> Bool in
+            ioctl(ctlSock, UInt(0xC064_4E03), buf.baseAddress) == 0
+        }
+        guard ioctlOk else { return -1 }
+        let ctlId = ctl.withUnsafeBytes { $0.load(as: UInt32.self) }
         for fd in Int32(0)..<1024 {
-            var addr = sockaddr_ctl()
-            var len = socklen_t(MemoryLayout<sockaddr_ctl>.size)
-            let ok = withUnsafeMutablePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    getpeername(fd, $0, &len)
-                }
+            var addr = [UInt8](repeating: 0, count: 32)
+            var len = socklen_t(addr.count)
+            let ok = addr.withUnsafeMutableBytes { buf -> Int32 in
+                getpeername(fd, buf.baseAddress?.assumingMemoryBound(to: sockaddr.self), &len)
             }
-            if ok == 0, addr.sc_family == UInt8(AF_SYSTEM), addr.sc_id == ctl.ctl_id {
+            if ok == 0, addr[1] == 32 /* AF_SYSTEM */,
+               addr.withUnsafeBytes({ $0.load(fromByteOffset: 4, as: UInt32.self) }) == ctlId {
                 return fd
             }
         }

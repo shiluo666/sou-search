@@ -3,7 +3,7 @@ import Network
 import NetworkExtension
 import UIKit
 
-// 扶摇 Pro v1.4.7 build40（iOS）：修 mihomo 拿不到 TUN fd（扫 utun fd）+ 断开错误进日志 + 背景降负；登录扶摇账号自动下发节点、一键连接、节点测速排序、
+// 扶摇 Pro v1.4.8 build41（iOS）：修 mihomo 拿不到 TUN fd（扫 utun fd）+ 断开错误进日志 + 背景降负；登录扶摇账号自动下发节点、一键连接、节点测速排序、
 // 自动选最快、规则/全局/直连、流量到期、日志；手动导入/订阅保留为备用。
 // 视觉：液态玻璃版（v1.3.6 测速保真修复（物理网卡直连）；v1.3.5 流畅优先：真 Liquid Glass 只留连接球/底部导航/toast，
 // 其余按钮卡片静态玻璃渐变无实时模糊；UI 整体缩小一档）——深墨绿光晕底、玻璃圆球连接钮、浮动胶囊导航。
@@ -835,8 +835,10 @@ final class Store: ObservableObject {
     /// 接口类型正是 .other，测速流量全被塞进当前隧道：嵌套连接大批超时、
     /// 个别被本地协议栈应答出 2-3ms 假延迟（2026-12-28 真机实锤，v1.3.6 修）。
     private static var cachedInterface: NWInterface.InterfaceType?
+    private static var cachedInterfaceAt = Date.distantPast
     static func physicalInterfaceType() -> NWInterface.InterfaceType? {
-        if let cachedInterface { return cachedInterface }
+        // v1.4.8：缓存永不失效会在 WiFi→蜂窝切换后绑错网卡、测速全超时；20秒过期重探
+        if let cachedInterface, Date().timeIntervalSince(cachedInterfaceAt) < 20 { return cachedInterface }
         let monitor = NWPathMonitor()
         let sem = DispatchSemaphore(value: 0)
         var result: NWInterface.InterfaceType?
@@ -850,6 +852,7 @@ final class Store: ObservableObject {
         _ = sem.wait(timeout: .now() + 0.5)
         monitor.cancel()
         cachedInterface = result
+        cachedInterfaceAt = Date()
         return result
     }
 
@@ -3124,8 +3127,8 @@ struct CorePickerView: View {
                 ForEach(CoreKind.allCases, id: \.self) { kind in
                     Button {
                         if kind.isAvailable {
-                            store.setAutoCore(false)
                             store.setCoreKind(kind)
+                            store.setAutoCore(false)
                             onToast("手动锁定内核：\(kind.displayName)")
                             dismiss()
                         } else {

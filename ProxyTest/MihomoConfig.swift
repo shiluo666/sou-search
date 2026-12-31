@@ -2,7 +2,7 @@ import Foundation
 
 // 扶摇自研层：mihomo 配置生成（v1.3.7 双核正式接入）
 // 与 SingBoxConfig 同源分流：国内域名兜底直连 + GEOIP CN，其余走节点。
-// 流畅/内存优先：log warning、关 ipv6、关 fake-ip（靠 sniffer 还原域名让国内直连规则生效）、关 profile 落盘、
+// 流畅/内存优先：log warning、关 ipv6、fake-ip（v1.4.8：normal 模式真机 DNS 黑洞、流量不通，改 iOS 标准 fake-ip）、关 profile 落盘、
 // 测速并发封顶由上层做；规则集本地内嵌占位符，禁止远程下载阻塞启动
 // （sing-box 侧 2026-12-28 真机已踩过远程规则集 403 中止启动的坑）。
 enum MihomoConfig {
@@ -76,23 +76,32 @@ enum MihomoConfig {
           store-fake-ip: false
         dns:
           enable: true
+          listen: 127.0.0.1:1053
           ipv6: false
-          enhanced-mode: normal
+          enhanced-mode: fake-ip
+          fake-ip-range: 198.18.1.0/24
+          fake-ip-filter:
+            - '*.lan'
+            - '*.local'
           respect-rules: true
+          default-nameserver:
+            - 223.5.5.5
+            - 119.29.29.29
           proxy-server-nameserver:
             - 223.5.5.5
           direct-nameserver:
             - 223.5.5.5
           nameserver:
             - https://1.1.1.1/dns-query#扶摇节点
+            - https://dns.google/dns-query#扶摇节点
         tun:
           enable: true
-          stack: mixed
+          stack: gvisor
           file-descriptor: __FY_TUN_FD__
           dns-hijack:
             - any:53
           auto-route: false
-          auto-detect-interface: false
+          auto-detect-interface: true
           mtu: 1500
         proxies:
         \(proxy)

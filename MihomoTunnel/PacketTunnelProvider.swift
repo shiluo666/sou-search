@@ -68,7 +68,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 try self.startCore(config: config)
                 MihomoStage.write("started memMB=\(String(format: "%.1f", LibmihomoMemoryMB()))")
-                MihomoBeacon.send("started")
+                MihomoBeacon.send("started", error: "memMB=\(String(format: "%.1f", LibmihomoMemoryMB()))")
+                // 心跳信标：区分扩展被 jetsam 杀 vs 活着但流量不通
+                for delay in [10.0, 30.0, 60.0] {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
+                        MihomoBeacon.send("alive", error: "t=\(Int(delay)) memMB=\(String(format: "%.1f", LibmihomoMemoryMB()))")
+                    }
+                }
                 completionHandler(nil)
             } catch {
                 self.lastError = "\(error.localizedDescription)"

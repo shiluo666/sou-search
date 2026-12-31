@@ -1391,7 +1391,7 @@ struct LoginView: View {
     @State private var password = ""
     @State private var showPassword = false
     @State private var turnstileToken = ""
-    @State private var turnstileStatus = "正在加载人机验证…"
+    @State private var turnstileStatus = "登录验证自动完成，人机验证仅作备用"
     @State private var resetSignal = 0
     @State private var busy = false
     @State private var errorText = ""
@@ -1535,10 +1535,6 @@ struct LoginView: View {
             errorText = "邮箱和密码都要填"
             return
         }
-        guard !turnstileToken.isEmpty else {
-            errorText = "先完成人机验证；加载不出来就用下方「网页登录」"
-            return
-        }
         busy = true
         errorText = ""
         Task {
@@ -1552,7 +1548,7 @@ struct LoginView: View {
                     busy = false
                     errorText = error.localizedDescription
                     turnstileToken = ""
-                    turnstileStatus = "请重新完成人机验证"
+                    turnstileStatus = "登录验证自动完成，人机验证仅作备用"
                     resetSignal += 1
                 }
                 LogStore.shared.add("登录失败：\(error.localizedDescription)")
@@ -1564,11 +1560,12 @@ struct LoginView: View {
 // MARK: - 主界面
 
 enum FYTab: String, CaseIterable {
-    case home = "首页", nodes = "节点", me = "我的"
+    case home = "首页", nodes = "节点", unlock = "解锁", me = "我的"
     var icon: String {
         switch self {
         case .home: return "house"
         case .nodes: return "square.grid.2x2"
+        case .unlock: return "lock.open"
         case .me: return "person.crop.circle"
         }
     }
@@ -1590,6 +1587,12 @@ struct ContentView: View {
     @State private var newSub = ""
     @State private var didLaunchRefresh = false
     @State private var pulse = false
+    // 解锁测试（同 Windows）：切节点/模式/断开自动清空，旧回调代次作废
+    @State private var unlockResults: [String: UnlockResult] = [:]
+    @State private var unlockRunning = false
+    @State private var unlockLoc = ""
+    @State private var unlockNodeName = ""
+    @State private var unlockGen = 0
     @State private var tabDragX: CGFloat? = nil   // 底部导航拖动时手指 x（液态透镜跟随）
 
     var body: some View {
@@ -1644,6 +1647,9 @@ struct ContentView: View {
         .onChange(of: vpn.message) { msg in
             if !msg.isEmpty { showToast(msg) }
         }
+        .onChange(of: vpn.status) { s in
+            if s == .disconnected || s == .invalid { resetUnlock() }
+        }
         .task {
             guard !didLaunchRefresh else { return }
             didLaunchRefresh = true
@@ -1671,6 +1677,7 @@ struct ContentView: View {
                     switch tab {
                     case .home: homePage
                     case .nodes: nodesPage
+                    case .unlock: unlockPage
                     case .me: mePage
                     }
                 }
@@ -2094,6 +2101,7 @@ struct ContentView: View {
 
     private func switchMode(_ m: String) {
         guard store.mode != m else { return }
+        resetUnlock()
         store.setMode(m)
         LogStore.shared.add("切换模式：\(m)")
         if vpn.isOn {
@@ -2395,6 +2403,7 @@ struct ContentView: View {
 
     private func selectNode(_ node: NodeItem) {
         guard node.id != store.selectedID else { return }
+        resetUnlock()
         store.select(node)
         LogStore.shared.add("选择节点「\(node.name)」")
         if vpn.isOn {
@@ -2409,6 +2418,131 @@ struct ContentView: View {
         if node.name.contains("香港") { return "HK" }
         if node.name.contains("新加坡") { return "SG" }
         return String(node.proto.prefix(2)).uppercased()
+    }
+
+    // MARK: 解锁测试页（同 Windows v1.5.4-1.5.8）
+
+    private func resetUnlock() {
+        unlockGen += 1
+        unlockResults = [:]
+        unlockRunning = false
+        unlockLoc = ""
+        unlockNodeName = ""
+    }
+
+    private func runUnlock(onlyId: String? = nil) {
+        guard vpn.status == .connected else {
+            showToast("先连接节点再测解锁（未连接测的是本机出口）")
+            return
+        }
+        guard !unlockRunning else { return }
+        unlockGen += 1
+        let gen = unlockGen
+        unlockRunning = true
+        unlockNodeName = store.selected?.name ?? ""
+        if onlyId == nil { unlockResults = [:] }
+        LogStore.shared.add("开始解锁测试\(onlyId == nil ? "" : "（单项）")：\(unlockNodeName)")
+        Task {
+            let loc = await UnlockTester.run(onlyId: onlyId) { id, result in
+                DispatchQueue.main.async {
+                    if gen == unlockGen { unlockResults[id] = result }
+                }
+            }
+            await MainActor.run {
+                guard gen == unlockGen else { return }
+                unlockLoc = loc
+                unlockRunning = false
+                let sup = unlockResults.values.filter { $0.status == "supported" }.count
+                LogStore.shared.add("解锁测试完成：支持 \(sup)/\(unlockResults.count)，出口地区 \(loc.isEmpty ? "未知" : loc)")
+                showToast("解锁测试完成：支持 \(sup)/\(unlockResults.count)")
+            }
+        }
+    }
+
+    private var unlockPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 11) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("解锁测试").font(.system(size: 22, weight: .bold)).foregroundColor(FY.text)
+                        Text(unlockRunning
+                             ? "测试中…当前节点「\(unlockNodeName)」"
+                             : (unlockResults.isEmpty
+                                ? "连接节点后点「测试全部」，测当前节点出口能打开哪些服务"
+                                : "节点「\(unlockNodeName)」· 出口 \(unlockLoc.isEmpty ? "未知" : unlockLoc) · 支持 \(unlockResults.values.filter { $0.status == "supported" }.count)/\(unlockResults.count)"))
+                            .font(.system(size: 12)).foregroundColor(FY.muted)
+                    }
+                    Spacer()
+                    Button { runUnlock() } label: {
+                        HStack(spacing: 5) {
+                            if unlockRunning { ProgressView().tint(FY.accent).scaleEffect(0.75) }
+                            Text(unlockRunning ? "测试中…" : "测试全部")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .fyGlassButton(cornerRadius: 18, tint: FY.accent)
+                        .foregroundColor(FY.text)
+                    }
+                    .buttonStyle(FYPressStyle())
+                    .disabled(unlockRunning)
+                }
+                .padding(.top, 10)
+                if vpn.status != .connected {
+                    Text("当前未连接：先去首页连接节点，再回来测。切节点/模式后旧结果会自动清空，需重新测。")
+                        .font(.system(size: 12)).foregroundColor(FY.warn)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12).fyCard(cornerRadius: 18)
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                    GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(UnlockTester.services) { svc in
+                        unlockCard(svc)
+                    }
+                }
+                Text("判定口径同 Windows 版：能明确判定才报支持/不支持，判定不了报测试失败。规则模式下哔哩哔哩走直连、其余走节点。")
+                    .font(.system(size: 11)).foregroundColor(FY.faint)
+                    .padding(.bottom, 86)
+            }
+        }
+    }
+
+    private func unlockCard(_ svc: UnlockService) -> some View {
+        let r = unlockResults[svc.id]
+        let color: Color = r == nil ? FY.muted
+            : (r!.status == "supported" ? FY.accent : (r!.status == "unsupported" ? FY.bad : FY.warn))
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(svc.name).font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(FY.text).lineLimit(1)
+                Spacer()
+                Button { runUnlock(onlyId: svc.id) } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold)).foregroundColor(FY.muted)
+                        .frame(width: 26, height: 26).fyGlassButton(cornerRadius: 13)
+                }
+                .buttonStyle(FYPressStyle())
+                .disabled(unlockRunning)
+                .accessibilityLabel("重新测试 \(svc.name)")
+            }
+            HStack(spacing: 6) {
+                Text(unlockRunning && r == nil ? "测试中…" : (r?.label ?? "未测试"))
+                    .font(.system(size: 12, weight: .semibold)).foregroundColor(color)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(color.opacity(0.14), in: Capsule())
+                if let region = r?.region, !region.isEmpty {
+                    Text("● \(region)").font(.system(size: 12)).foregroundColor(FY.muted)
+                }
+            }
+            Text(r == nil ? "点右上角可单项重测"
+                 : (r!.detail.isEmpty
+                    ? "测于 \(r!.at.formatted(date: .omitted, time: .shortened))"
+                    : r!.detail))
+                .font(.system(size: 11)).foregroundColor(FY.faint).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fyCard(cornerRadius: 20)
     }
 
     // MARK: 日志页

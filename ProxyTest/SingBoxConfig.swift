@@ -42,14 +42,15 @@ enum SingBoxConfig {
             ],
             "final": "dns-remote",
             "strategy": "prefer_ipv4",
+            "independent_cache": true, // 同 Windows v1.5.9：各 DNS server 独立缓存
         ]
         var cacheEnabled = false
         switch mode {
         case "direct":
-            route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
+            route["rules"] = [["action": "sniff", "sniffer": ["tls", "http"]], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "direct"
         case "global":
-            route["rules"] = [["action": "sniff"], ["protocol": "dns", "action": "hijack-dns"]]
+            route["rules"] = [["action": "sniff", "sniffer": ["tls", "http"]], ["protocol": "dns", "action": "hijack-dns"]]
             route["final"] = "proxy"
         default: // rule：geosite-cn/geoip-cn + 兜底域名直连，其余走节点
             // 规则集内嵌本地文件（见下），兜底域名保证规则集不可用时
@@ -64,7 +65,7 @@ enum SingBoxConfig {
                  "path": "__FY_GEOIP_CN__"],
             ]
             route["rules"] = [
-                ["action": "sniff"],
+                ["action": "sniff", "sniffer": ["tls", "http"]],
                 ["protocol": "dns", "action": "hijack-dns"],
                 ["ip_is_private": true, "action": "route", "outbound": "direct"],
                 ["domain_suffix": cnFallback, "action": "route", "outbound": "direct"],
@@ -126,10 +127,21 @@ enum SingBoxConfig {
         var tls: [String: Any] = ["enabled": true]
         if let sni = q["sni"], !sni.isEmpty { tls["server_name"] = sni }
         if q["insecure"] == "1" || q["allowinsecure"] == "1" { tls["insecure"] = true }
+        // 同 Windows v1.5.9 头号根因修复：通用 URI 订阅不下发 up/down，
+        // 不填 Hy2 降级 BBR 跨境跑不满；默认补面板 bandwidth 100/100 走
+        // Brutal 与公版 Clash 对齐，订阅有真实值时优先用订阅值。
+        func mbps(_ keys: [String]) -> Int {
+            for k in keys {
+                if let v = q[k], let n = Int(v.filter { $0.isNumber }), n > 0 { return n }
+            }
+            return 100
+        }
         var ob: [String: Any] = [
             "type": "hysteria2", "tag": "proxy",
             "server": host, "server_port": c.port ?? 443,
             "password": c.password ?? c.user ?? "",
+            "up_mbps": mbps(["upmbps", "up"]),
+            "down_mbps": mbps(["downmbps", "down"]),
             "tls": tls,
         ]
         if let obfs = q["obfs"], !obfs.isEmpty {

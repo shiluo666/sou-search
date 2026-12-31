@@ -2,7 +2,7 @@ import Foundation
 
 // 扶摇自研层：mihomo 配置生成（v1.3.7 双核正式接入）
 // 与 SingBoxConfig 同源分流：国内域名兜底直连 + GEOIP CN，其余走节点。
-// 流畅/内存优先：log warning、关 ipv6、关 fake-ip、关 profile 落盘、
+// 流畅/内存优先：log warning、关 ipv6、关 fake-ip（靠 sniffer 还原域名让国内直连规则生效）、关 profile 落盘、
 // 测速并发封顶由上层做；规则集本地内嵌占位符，禁止远程下载阻塞启动
 // （sing-box 侧 2026-12-28 真机已踩过远程规则集 403 中止启动的坑）。
 enum MihomoConfig {
@@ -57,6 +57,18 @@ enum MihomoConfig {
         allow-lan: false
         unified-delay: true
         tcp-concurrent: true
+        keep-alive-interval: 15
+        find-process-mode: 'off'
+        sniffer:
+          enable: true
+          force-dns-mapping: true
+          parse-pure-ip: true
+          sniff:
+            TLS:
+              ports: [443, 8443]
+            HTTP:
+              ports: [80, 8080-8880]
+              override-destination: true
         geodata-mode: false
         geo-auto-update: false
         profile:
@@ -128,6 +140,16 @@ enum MihomoConfig {
             "    password: \(esc(c.password ?? c.user ?? ""))",
             "    udp: true",
         ]
+        // 同 Windows v1.5.9：订阅缺 up/down 时默认 100/100 走 Brutal，
+        // 不填降级 BBR 跑不满；订阅有真实值优先。
+        func mbps(_ keys: [String]) -> Int {
+            for k in keys {
+                if let v = query[k], let n = Int(v.filter { $0.isNumber }), n > 0 { return n }
+            }
+            return 100
+        }
+        lines.append("    up: '\(mbps(["upmbps", "up"])) Mbps'")
+        lines.append("    down: '\(mbps(["downmbps", "down"])) Mbps'")
         if let sni = query["sni"], !sni.isEmpty { lines.append("    sni: \(esc(sni))") }
         if query["insecure"] == "1" || query["allowinsecure"] == "1" {
             lines.append("    skip-cert-verify: true")

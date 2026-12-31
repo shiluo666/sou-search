@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import SwiftUI
@@ -176,14 +177,64 @@ enum FuyaoAPI {
         return nil
     }
 
+    /// PoW 登录（同 Windows v1.5.3）：官网一次性挑战 + 工作量证明，
+    /// 不依赖 Turnstile 组件加载（challenges 域名不通时旧版直接卡死）。
+    /// 挑战不可用时才退回 Turnstile token（若已取得）。
+    private static func solvePow(email: String) async throws -> [String: String] {
+        let (data, response) = try await URLSession.shared.data(
+            for: request("/api/app-login-challenge"))
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (j["ok"] as? Bool == true || (j["ok"] as? Int) == 1),
+              let challenge = j["challenge"] as? String, !challenge.isEmpty else {
+            let err = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["err"] as? String
+            throw FuyaoError.message(err ?? "登录验证失败 (HTTP \(code))，请检查网络后重试")
+        }
+        let difficulty = (j["difficulty"] as? Int) ?? 19
+        let target = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return await Task.detached(priority: .userInitiated) {
+            var nonce = 0
+            while true {
+                let digest = SHA256.hash(data: Data("\(challenge):\(nonce):\(target)".utf8))
+                var bits = 0
+                for byte in digest {
+                    if byte == 0 { bits += 8; continue }
+                    bits += byte.leadingZeroBitCount
+                    break
+                }
+                if bits >= difficulty {
+                    return ["powChallenge": challenge, "powNonce": String(nonce)]
+                }
+                nonce += 1
+            }
+        }.value
+    }
+
     static func login(email: String, password: String, turnstileToken: String) async throws -> FuyaoSession {
         var body: [String: Any] = ["email": email, "password": password]
-        if !turnstileToken.isEmpty { body["turnstileToken"] = turnstileToken }
-        let (data, response) = try await URLSession.shared.data(
-            for: request("/api/login", method: "POST", jsonBody: body))
-        guard let decoded = try? JSONDecoder().decode(LoginResponse.self, from: data) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw FuyaoError.message("登录失败：服务器返回异常（\(code)）")
+        do {
+            for (k, v) in try await solvePow(email: email) { body[k] = v }
+        } catch {
+            if turnstileToken.isEmpty { throw error }
+            body["turnstileToken"] = turnstileToken
+        }
+        func attempt(_ b: [String: Any]) async throws -> (LoginResponse, URLResponse) {
+            let (data, response) = try await URLSession.shared.data(
+                for: request("/api/login", method: "POST", jsonBody: b))
+            guard let decoded = try? JSONDecoder().decode(LoginResponse.self, from: data) else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                throw FuyaoError.message("登录失败：服务器返回异常（\(code)）")
+            }
+            return (decoded, response)
+        }
+        var (decoded, response) = try await attempt(body)
+        // PoW 挑战绑 IP：网络出口变化（双栈/切网）会校验失败，
+        // 已取得 Turnstile token 时自动退回人机验证重试一次。
+        if !decoded.ok, body["powChallenge"] != nil, !turnstileToken.isEmpty,
+           decoded.failureText.contains("登录验证") {
+            let retry: [String: Any] = ["email": email, "password": password,
+                                        "turnstileToken": turnstileToken]
+            (decoded, response) = try await attempt(retry)
         }
         guard decoded.ok, let user = decoded.user else {
             throw FuyaoError.message(decoded.failureText)
@@ -402,4 +453,297 @@ private struct WebPageView: UIViewRepresentable {
         return web
     }
     func updateUIView(_ web: WKWebView, context: Context) {}
+}
+
+// MARK: - 解锁测试（同 Windows v1.5.4-1.5.8 口径）
+//
+// 经当前 VPN 隧道出口实测（iOS App 流量走系统隧道；规则模式下国内域名
+// 直连、国外走节点，与 Windows 经本地代理的判定口径一致）。
+// 能明确判定才报支持/不支持，判定不了报测试失败，绝不猜。
+// URLSession 默认跟随重定向（Prime 307 / TikTok 302），首跳 Location
+// 由 delegate 记录供 Netflix 判地区；TLS/超时/5xx 重试一次。
+
+struct UnlockResult: Equatable {
+    var status: String // supported / unsupported / failed
+    var region: String
+    var detail: String
+    var at: Date
+    var label: String {
+        switch status {
+        case "supported": return "支持"
+        case "unsupported": return "不支持"
+        default: return "测试失败"
+        }
+    }
+}
+
+struct UnlockService: Identifiable {
+    let id: String
+    let name: String
+}
+
+enum UnlockTester {
+    static let services: [UnlockService] = [
+        .init(id: "bilibili-cn", name: "哔哩哔哩大陆"),
+        .init(id: "bilibili-hk", name: "哔哩哔哩港澳台"),
+        .init(id: "bahamut", name: "Bahamut Anime"),
+        .init(id: "chatgpt", name: "ChatGPT Web"),
+        .init(id: "claude", name: "Claude"),
+        .init(id: "disney", name: "Disney+"),
+        .init(id: "gemini", name: "Gemini"),
+        .init(id: "meta-ai", name: "Meta AI"),
+        .init(id: "netflix", name: "Netflix"),
+        .init(id: "prime", name: "Prime Video"),
+        .init(id: "spotify", name: "Spotify"),
+        .init(id: "tiktok", name: "TikTok"),
+        .init(id: "youtube-premium", name: "YouTube Premium"),
+    ]
+
+    private static let blocked: [String: [String]] = [
+        "chatgpt": ["CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY"],
+        "claude": ["CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY", "VE"],
+        "gemini": ["CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY"],
+        "disney": ["CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY", "VE"],
+        "spotify": ["CN", "RU", "BY", "IR", "KP", "CU", "SY"],
+    ]
+    private static let metaAIAllowed: Set<String> = Set(
+        ("US CA AU NZ GB IE JP KR IN SG PH ID MY TH VN BR MX AR CL CO PE ZA NG KE EG PK BD NP LK AE SA QA KW IL TR " +
+         "DE FR ES IT NL BE CH AT SE NO DK FI PL PT GR CZ RO HU UA RS HR BG SK SI LT LV EE IS LU MT CY")
+            .split(separator: " ").map(String.init))
+
+    private struct Resp {
+        var status: Int
+        var body: String
+        var finalURL: String
+        var firstLocation: String
+    }
+
+    private final class RedirectRecorder: NSObject, URLSessionTaskDelegate {
+        var firstLocation = ""
+        var hops = 0
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            hops += 1
+            if firstLocation.isEmpty {
+                firstLocation = response.value(forHTTPHeaderField: "Location") ?? ""
+            }
+            completionHandler(hops > 5 ? nil : request)
+        }
+    }
+
+    private static func fetch(_ urlStr: String, headers: [String: String] = [:]) async throws -> Resp {
+        guard let url = URL(string: urlStr) else { throw FuyaoError.message("地址无效") }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 15
+        cfg.httpCookieStorage = nil
+        let recorder = RedirectRecorder()
+        let session = URLSession(configuration: cfg, delegate: recorder, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: req)
+        let http = response as? HTTPURLResponse
+        let body = String(data: data.prefix(400 * 1024), encoding: .utf8) ?? ""
+        return Resp(status: http?.statusCode ?? 0, body: body,
+                    finalURL: http?.url?.absoluteString ?? urlStr,
+                    firstLocation: recorder.firstLocation)
+    }
+
+    private static func parseTrace(_ body: String) -> String {
+        for line in body.split(separator: "\n") where line.hasPrefix("loc=") {
+            let v = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            if v.count == 2 { return v }
+        }
+        return ""
+    }
+
+    private static func ok(_ region: String = "") -> UnlockResult {
+        UnlockResult(status: "supported", region: region, detail: "", at: Date())
+    }
+    private static func no(_ region: String = "") -> UnlockResult {
+        UnlockResult(status: "unsupported", region: region, detail: "", at: Date())
+    }
+    private static func fail(_ detail: String) -> UnlockResult {
+        UnlockResult(status: "failed", region: "", detail: detail, at: Date())
+    }
+
+    private static func byLoc(loc: String, blockedList: [String], ownTrace: String?) async -> UnlockResult {
+        var useLoc = loc
+        if let ownTrace, let r = try? await fetch(ownTrace) {
+            let own = parseTrace(r.body)
+            if !own.isEmpty { useLoc = own }
+        }
+        if useLoc.isEmpty { return fail("拿不到出口地区") }
+        return blockedList.contains(useLoc) ? no(useLoc) : ok(useLoc)
+    }
+
+    private static func regexFirst(_ pattern: String, in text: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              m.numberOfRanges > 1,
+              let r = Range(m.range(at: 1), in: text) else { return nil }
+        return String(text[r])
+    }
+    private static func contains(_ pattern: String, in text: String) -> Bool {
+        text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func testOne(id: String, loc: String) async throws -> UnlockResult {
+        switch id {
+        case "bilibili-cn", "bilibili-hk":
+            let avid = id == "bilibili-cn" ? "82846771&cid=141927292" : "50762636&cid=100279344"
+            let ep = id == "bilibili-cn" ? "307247" : "183799"
+            let r = try await fetch("https://api.bilibili.com/pgc/player/web/playurl?avid=\(avid)&qn=0&type=&otype=json&ep_id=\(ep)&fourk=1&fnver=0&fnval=16",
+                                    headers: ["Referer": "https://www.bilibili.com/"])
+            if let j = (try? JSONSerialization.jsonObject(with: Data(r.body.utf8))) as? [String: Any],
+               let code = j["code"] as? Int {
+                if code == 0 { return ok(id == "bilibili-cn" ? "CN" : "") }
+                if code == -10403 { return no() }
+                return fail("哔哩哔哩返回 code=\(code)")
+            }
+            return fail("哔哩哔哩响应无法判定 (HTTP \(r.status))")
+        case "bahamut":
+            let r = try await fetch("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=14667",
+                                    headers: ["Referer": "https://ani.gamer.com.tw/"])
+            if r.body.contains("animeSn") { return ok("TW") }
+            if contains("error|限制|地區", in: r.body) { return no(loc) }
+            if r.status == 403 && !loc.isEmpty && loc != "TW" { return no(loc) }
+            return fail("Bahamut 响应无法判定 (HTTP \(r.status))")
+        case "chatgpt":
+            return await byLoc(loc: loc, blockedList: blocked["chatgpt"] ?? [],
+                               ownTrace: "https://chatgpt.com/cdn-cgi/trace")
+        case "claude":
+            return await byLoc(loc: loc, blockedList: blocked["claude"] ?? [],
+                               ownTrace: "https://claude.ai/cdn-cgi/trace")
+        case "disney":
+            if !loc.isEmpty && (blocked["disney"] ?? []).contains(loc) { return no(loc) }
+            let r = try await fetch("https://www.disneyplus.com/", headers: ["Accept-Language": "en-US"])
+            if contains("not available in your (region|country)|unavailable in your region", in: r.body) { return no(loc) }
+            if (200..<400).contains(r.status) && contains("disney", in: r.body) { return ok(loc) }
+            return fail("Disney+ 响应无法判定 (HTTP \(r.status))")
+        case "gemini":
+            return await byLoc(loc: loc, blockedList: blocked["gemini"] ?? [], ownTrace: nil)
+        case "meta-ai":
+            if loc.isEmpty { return fail("拿不到出口地区") }
+            return metaAIAllowed.contains(loc) ? ok(loc) : no(loc)
+        case "netflix":
+            let r = try await fetch("https://www.netflix.com/title/81215567",
+                                    headers: ["Accept-Language": "en-US"])
+            let regionRaw = regexFirst("^/([a-z]{2})(?:-[a-z]{2})?/", in: r.firstLocation)
+                ?? regexFirst("netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/", in: r.finalURL)
+            let region = regionRaw?.uppercased() ?? ""
+            if r.status == 404 { return no(region) }
+            if r.status == 200 || (300..<400).contains(r.status) {
+                return ok(region.isEmpty ? loc : region)
+            }
+            return fail("Netflix 响应无法判定 (HTTP \(r.status))")
+        case "prime":
+            let r = try await fetch("https://www.primevideo.com/", headers: ["Accept-Language": "en-US"])
+            if let m = regexFirst("\"currentTerritory\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body)
+                ?? regexFirst("\"territory\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body)
+                ?? regexFirst("\"region\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body) {
+                return ok(m)
+            }
+            if contains("not available in your (region|country)|unavailable in your region", in: r.body) { return no(loc) }
+            let host = URL(string: r.finalURL)?.host ?? ""
+            if (200..<400).contains(r.status)
+                && (contains("prime ?video", in: r.body) || contains("(^|\\.)(primevideo|amazon)\\.", in: host)) {
+                return ok(loc)
+            }
+            return fail("Prime Video 响应无法判定 (HTTP \(r.status))")
+        case "spotify":
+            if let r = try? await fetch("https://www.spotify.com/api/content/v1/country-selector?format=json&platform=web"),
+               let j = (try? JSONSerialization.jsonObject(with: Data(r.body.utf8))) as? [String: Any] {
+                let cc = (j["country_code"] as? String) ?? (j["countryCode"] as? String)
+                    ?? ((j["country"] as? [String: Any])?["code"] as? String) ?? ""
+                if !cc.isEmpty {
+                    return (blocked["spotify"] ?? []).contains(cc) ? no(cc) : ok(cc)
+                }
+            }
+            return await byLoc(loc: loc, blockedList: blocked["spotify"] ?? [], ownTrace: nil)
+        case "tiktok":
+            let r = try await fetch("https://www.tiktok.com/", headers: ["Accept-Language": "en-US"])
+            if let m = regexFirst("\"region\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body)
+                ?? regexFirst("\"countryCode\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body) {
+                return ok(m)
+            }
+            if contains("not available in your (region|country)|unavailable in your region", in: r.body) { return no(loc) }
+            let host = URL(string: r.finalURL)?.host ?? ""
+            if (200..<400).contains(r.status)
+                && (contains("tiktok", in: r.body) || host.hasSuffix("tiktok.com")) {
+                return ok(loc)
+            }
+            return fail("TikTok 响应无法判定 (HTTP \(r.status))")
+        case "youtube-premium":
+            var lastDetail = "YouTube 请求失败"
+            for url in ["https://www.youtube.com/premium", "https://music.youtube.com/premium"] {
+                do {
+                    let r = try await fetch(url, headers: ["Accept-Language": "en-US", "Cookie": "CONSENT=YES+1"])
+                    if contains("Premium is not available in your country|not available in your country", in: r.body) {
+                        return no(loc)
+                    }
+                    let gl = regexFirst("\"INNERTUBE_CONTEXT_GL\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body)
+                        ?? regexFirst("\"gl\"\\s*:\\s*\"([A-Z]{2})\"", in: r.body)
+                    if r.status == 200 && contains("youtube", in: r.body) {
+                        return ok(gl ?? loc)
+                    }
+                    lastDetail = "YouTube 响应无法判定 (HTTP \(r.status))"
+                } catch {
+                    lastDetail = cleanErr(error)
+                }
+            }
+            return fail(lastDetail)
+        default:
+            return fail("未知服务")
+        }
+    }
+
+    private static func cleanErr(_ e: Error) -> String {
+        let m = e.localizedDescription
+        if contains("timed out|超时", in: m) { return "请求超时" }
+        if contains("SSL|TLS|certificate", in: m) { return "TLS 连接失败" }
+        return String(m.prefix(80))
+    }
+
+    /// 跑全部或单个；onResult 逐项回调（主线程外调用，UI 侧自行切回）。
+    /// 返回出口地区。并发 4，与 Windows 一致。
+    static func run(onlyId: String? = nil,
+                    onResult: @escaping (String, UnlockResult) -> Void) async -> String {
+        var loc = ""
+        if let r = try? await fetch("https://www.cloudflare.com/cdn-cgi/trace") {
+            loc = parseTrace(r.body)
+        }
+        let list = onlyId == nil ? services : services.filter { $0.id == onlyId }
+        await withTaskGroup(of: Void.self) { group in
+            var idx = 0
+            func enqueue(_ g: inout TaskGroup<Void>) {
+                guard idx < list.count else { return }
+                let svc = list[idx]; idx += 1
+                g.addTask {
+                    var result: UnlockResult
+                    do {
+                        result = try await testOne(id: svc.id, loc: loc)
+                    } catch {
+                        // 超时/TLS 类重试一次，仍失败如实报测试失败
+                        do { result = try await testOne(id: svc.id, loc: loc) }
+                        catch { result = fail(cleanErr(error)) }
+                    }
+                    if result.status == "failed" && contains("HTTP 5\\d\\d", in: result.detail) {
+                        if let retry = try? await testOne(id: svc.id, loc: loc) { result = retry }
+                    }
+                    onResult(svc.id, result)
+                }
+            }
+            for _ in 0..<min(4, list.count) { enqueue(&group) }
+            while await group.next() != nil { enqueue(&group) }
+        }
+        return loc
+    }
 }

@@ -4,6 +4,7 @@
 set -euo pipefail
 exec > >(tee /tmp/libmihomo-build.log) 2>&1
 trap 'echo "::error::libmihomo build failed: $(tail -5 /tmp/libmihomo-build.log | tr "\n" " | ")"' ERR
+echo "::notice::diagnostic: build phase reached, xcode $(xcodebuild -version | head -1)"
 cd "$(dirname "$0")"
 if [ -d Libmihomo.xcframework ]; then echo "Libmihomo already built"; exit 0; fi
 export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/hostedtoolcache/go/bin:$PATH"
@@ -17,6 +18,8 @@ if ! command -v go >/dev/null; then
   mkdir -p /tmp/goroot && tar -xzf /tmp/go.tgz -C /tmp/goroot --strip-components=1
   export PATH="/tmp/goroot/bin:$PATH"
 fi
+SDK0=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || true)
+if [ -n "$SDK0" ]; then swiftc -sdk "$SDK0" -target arm64-apple-ios16.2 -typecheck ../ProxyTest/*.swift 2>/tmp/swift-early.txt || echo "::error::ProxyTest swift early: $(head -c 2500 /tmp/swift-early.txt | tr '\n' '|')"; fi
 export GOPATH="$PWD/gopath" GOCACHE="$PWD/gocache" TMPDIR="$PWD/tmp"
 mkdir -p "$TMPDIR" "$GOPATH"
 go version

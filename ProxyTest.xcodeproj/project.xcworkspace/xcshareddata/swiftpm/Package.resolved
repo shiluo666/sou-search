@@ -1,0 +1,14 @@
+{
+  "pins" : [
+    {
+      "identity" : "libbox-apple",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/singbox-libbox/libbox-apple",
+      "state" : {
+        "revision" : "fd42d49f9161e365d5bb4caf5a3ca66299df0e6b",
+        "version" : "1.14.10"
+      }
+    }
+  ],
+  "version" : 2
+}

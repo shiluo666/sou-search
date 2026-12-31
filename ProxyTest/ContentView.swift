@@ -43,6 +43,9 @@ struct FYGlass: ViewModifier {
     @ViewBuilder
     private func strongGlass(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        // Glass/glassEffect 是 iOS 26 SDK 类型，旧 SDK（Xcode 16.4）编译期不存在，
+        // @available 挡不住类型检查，必须编译条件包住（Swift 6.2 = Xcode 26）。
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             // interactive：触摸时玻璃有液态形变/高光跟随（底部导航、连接球、toast）。
             // 背景只留极淡一层，让 glassEffect 能折射到后面的光晕背景，
@@ -65,6 +68,12 @@ struct FYGlass: ViewModifier {
                 .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
                 .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
         }
+        #else
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.stroke(Color.white.opacity(0.30), lineWidth: 1))
+            .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+        #endif
     }
 
     // 普通卡片（第二轮）：真背景模糊 + 高通透渐变 + 边缘高光 + 内发光。
@@ -164,6 +173,7 @@ struct FYGlassButton: ViewModifier {
     }
     @ViewBuilder
     private func liveGlass(_ content: Content, shape: RoundedRectangle) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content
                 .background(
@@ -192,7 +202,23 @@ struct FYGlassButton: ViewModifier {
                 }
                 .overlay(shape.stroke(Color.white.opacity(0.32), lineWidth: 1))
         }
+        #else
+        content
+            .background {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    if let tint {
+                        LinearGradient(colors: [tint.opacity(prominent ? 0.85 : 0.35),
+                                                tint.opacity(prominent ? 0.65 : 0.18)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+                }
+                .clipShape(shape)
+            }
+            .overlay(shape.stroke(Color.white.opacity(0.32), lineWidth: 1))
+        #endif
     }
+    #if compiler(>=6.2)
     @available(iOS 26.0, *)
     private var glass: Glass {
         var g: Glass = .regular
@@ -200,6 +226,7 @@ struct FYGlassButton: ViewModifier {
         if interactive { g = g.interactive() }
         return g
     }
+    #endif
 }
 
 /// 成组玻璃控件容器：iOS 26+ GlassEffectContainer 让相邻玻璃融合/形变过渡
@@ -208,11 +235,15 @@ struct FYGlassGroup<Content: View>: View {
     var spacing: CGFloat = 10
     @ViewBuilder var content: () -> Content
     var body: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) { content() }
         } else {
             content()
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -2930,6 +2961,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var tabLens: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             Capsule()
                 .fill(Color.white.opacity(0.04))
@@ -2947,6 +2979,15 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
                 .shadow(color: .black.opacity(0.30), radius: 10, y: 5)
         }
+        #else
+        Capsule()
+            .fill(LinearGradient(colors: [Color.white.opacity(0.36),
+                                          Color.white.opacity(0.15),
+                                          FY.accent.opacity(0.22)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+            .shadow(color: .black.opacity(0.30), radius: 10, y: 5)
+        #endif
     }
 }
 

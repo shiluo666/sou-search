@@ -3,6 +3,10 @@ import Foundation
 import Libmihomo
 import NetworkExtension
 
+/// C 桥接（IoctlBridge.c）：ioctl 可变参数 Swift 不可直接调用。
+@_silgen_name("fy_ioctl_ptr")
+func fyIoctlPtr(_ fd: Int32, _ request: UInt, _ arg: UnsafeMutableRawPointer?) -> Int32
+
 /// mihomo（裁剪版 Libmihomo）隧道扩展：与 sing-box ProxyTunnel 独立进程单活。
 /// 主 App 经 providerConfiguration 传 MihomoConfig 生成的 YAML，
 /// 扩展设置系统隧道后把 utun fd 填进配置 file-descriptor 再启内核。
@@ -141,7 +145,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         defer { close(ctlSock) }
         // CTLIOCGINFO = _IOWR('N', 3, struct ctl_info)
         let ioctlOk = ctl.withUnsafeMutableBytes { buf -> Bool in
-            ioctl(ctlSock, UInt(0xC064_4E03), buf.baseAddress) == 0
+            fyIoctlPtr(ctlSock, UInt(0xC064_4E03), buf.baseAddress) == 0
         }
         guard ioctlOk else { return -1 }
         let ctlId = ctl.withUnsafeBytes { $0.load(as: UInt32.self) }
